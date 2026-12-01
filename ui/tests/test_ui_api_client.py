@@ -108,6 +108,23 @@ class ApiClientSuccessTest(unittest.TestCase):
         self.assertEqual(client_with(handler).ask("why?"), {"answer": "42"})
         self.assertEqual(bodies, [{"question": "why?"}])
 
+    def test_evaluate_answer_sends_only_the_judge_fields(self):
+        requests = []
+
+        def handler(request):
+            requests.append((request.url.path, json.loads(request.read())))
+            return httpx.Response(200, json={"faithfulness": 5})
+
+        source = {"number": 2, "chunk_id": "c2", "cited": True, "snippet": "long text", "document": "a.pdf"}
+        api = client_with(handler)
+        self.assertEqual(api.evaluate_answer("q?", "a [2].", [source]), {"faithfulness": 5})
+        api.evaluate_answer("q?", "a.", [], expected_answer="ref")
+        self.assertEqual(requests, [
+            ("/evaluate/answer", {"question": "q?", "answer": "a [2].",
+                                  "sources": [{"number": 2, "chunk_id": "c2", "cited": True}]}),
+            ("/evaluate/answer", {"question": "q?", "answer": "a.", "sources": [], "expected_answer": "ref"}),
+        ])
+
 
 class ApiClientFailureTest(unittest.TestCase):
     def assert_raises_kind(self, handler, kind, call=lambda client: client.list_kbs()):

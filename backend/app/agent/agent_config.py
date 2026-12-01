@@ -11,6 +11,7 @@ import os
 from agent.agent_answer import ANSWER_THINKING
 from agent.agent_llm import THINKING_LEVELS
 from agent.agent_router import ROUTER_THINKING
+from evaluation.evaluation_judge import JUDGE_THINKING
 from ingestion.ingestion_config_manager import REPO_ROOT
 
 LOGGER = logging.getLogger(__name__)
@@ -74,6 +75,7 @@ class AgentConfig(object):
       - GEMINI_API_KEY: required for real calls, not for starting the app
       - GEMINI_ROUTER_THINKING, GEMINI_ANSWER_THINKING: thinking level of the routing and answer
         calls, one of minimal/low/medium/high (default minimal for both)
+      - GEMINI_JUDGE_THINKING: thinking level of the Judge Agent's call (F11, default low)
       - GEMINI_TIMEOUT_SECONDS: per-attempt timeout of a Gemini call (default 20)
       - LLM_MAX_RETRIES: retries after a 429, 503 or 504 before giving up (default 3)
       - KB_DESCRIPTIONS_PATH: KB names and descriptions JSON (default config/kb_descriptions.json)
@@ -87,6 +89,8 @@ class AgentConfig(object):
             "GEMINI_ROUTER_THINKING", os.getenv("GEMINI_ROUTER_THINKING", ""), ROUTER_THINKING)
         self.answer_thinking = _resolve_thinking(
             "GEMINI_ANSWER_THINKING", os.getenv("GEMINI_ANSWER_THINKING", ""), ANSWER_THINKING)
+        self.judge_thinking = _resolve_thinking(
+            "GEMINI_JUDGE_THINKING", os.getenv("GEMINI_JUDGE_THINKING", ""), JUDGE_THINKING)
         self.timeout_seconds = _resolve_timeout(os.getenv("GEMINI_TIMEOUT_SECONDS", ""))
         self.max_retries = _resolve_max_retries(os.getenv("LLM_MAX_RETRIES", ""))
         self.kb_descriptions_path = os.getenv("KB_DESCRIPTIONS_PATH", "").strip() or DEFAULT_KB_DESCRIPTIONS_PATH
@@ -99,6 +103,7 @@ class AgentConfig(object):
             "gemini_api_key_set": self.gemini_api_key is not None,
             "router_thinking": self.router_thinking,
             "answer_thinking": self.answer_thinking,
+            "judge_thinking": self.judge_thinking,
             "timeout_seconds": self.timeout_seconds,
             "max_retries": self.max_retries,
             "kb_descriptions_path": self.kb_descriptions_path,

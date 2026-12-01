@@ -10,6 +10,31 @@ entries go at the top of the "Session log (archived)" section below this line.
 
 New entries go here, newest first. The snapshot below keeps its own older session log.
 
+### 2026-12-01: F11 Judge Agent and BASELINE (branch `ethan/f11-judge`, from `main` `e5a85ba`)
+
+- Built: `backend/app/evaluation/evaluation_judge.py` (prompt, parser, one retry, then `judge_error`),
+  `POST /evaluate/answer`, `GEMINI_JUDGE_THINKING` (default `low`), `run_eval.py --judge --label`,
+  context recall, per-tag summary table, and the Judge section on the Ask page. Code commit `1fbf6df`.
+- Choices (Claude): the script judges through the API, so `scripts/` stays HTTP-only; the endpoint
+  looks up the cited chunks' full text by `chunk_id`, because `/ask` returns only 300-character
+  snippets; with nothing cited (a no-answer reply) every prompted chunk is judged, so declining when
+  the answer was there scores relevancy 1; off-topic questions aren't judged (routing covers them).
+- Checks: backend 390 OK (3 skipped; was 369), UI 52 OK (was 47), scripts 34 OK (was 27), Ruff clean.
+- BASELINE run (Ethan approved the 43 planned calls): `run_eval.py --judge --label BASELINE --yes`,
+  17:13:47-17:17:45 local, API started from this branch with `HF_HUB_OFFLINE=1`, current dev DB
+  (fixed-size chunks, no re-ranker). Routing 15/15; hit@5 13/14; context recall 0.93; table
+  questions hit@5 4/5; faithfulness 4.92 and answer relevancy 4.62 over 13 judged answers; 65,653
+  tokens (15,890 judge); 0 ask errors; run file `data/eval/runs/eval_20261201_171825.json`.
+  - q06: judge call failed with `llm_unavailable` after the provider's retries; not re-run.
+  - q04: MISS again, no-answer; the judge gave relevancy 1 ("the chunks contain relevant details
+    about law enforcement and the University Attorney").
+  - q11: faith 4, rel 4. The answer said the Pico W is available "until at least January 2028" [2],
+    from the Pico W datasheet; the product guide says January 2036. The two sources disagree; flagged
+    for certification (open question 8).
+  - q01 took 110 s (first call after start); others median 2.3 s, a few 18-26 s.
+  - The script wrote the commit as `1fbf6df-dirty` only because Ethan's 2-line edit to
+    `docs/FINAL_PLAN.md` was uncommitted; changed to `1fbf6df` by hand.
+
 ### 2026-12-01: final re-plan, Phase 0 (branch `ethan/final-plan`, from `main` `b9dfc4a`)
 
 - Plan file: Ethan's plan arrived untracked as `docs/final-demo-plan.md`; the prompt called it

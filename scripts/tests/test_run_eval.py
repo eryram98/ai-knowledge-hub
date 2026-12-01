@@ -1,4 +1,5 @@
-"""run_eval: the metrics (routing accuracy, hit@5), call estimate, PROGRESS row and the ask-first path. No LLM."""
+"""run_eval: the metrics (routing accuracy, hit@5, context recall, judge scores), call estimate, summary,
+PROGRESS row and the ask-first path. The API client is a fake: no LLM, no network."""
 
 import json
 import os
@@ -14,7 +15,8 @@ import demo_common
 import run_eval
 from demo_common import ApiClientError
 
-SINGLE = {"id": "q1", "question": "?", "expected_kb": "hw", "expected_source": "a.pdf", "expected_answer": "x"}
+SINGLE = {"id": "q1", "question": "?", "expected_kb": "hw", "expected_source": "a.pdf", "expected_answer": "x",
+          "tags": ["table"]}
 BOTH = {"id": "q2", "question": "?", "expected_kb": ["it", "hw"], "expected_source": ["p.pdf", "a.pdf"],
         "expected_answer": "x"}
 OFF = {"id": "q3", "question": "?", "expected_kb": "none", "expected_source": None, "expected_answer": "x"}
@@ -22,7 +24,8 @@ OFF = {"id": "q3", "question": "?", "expected_kb": "none", "expected_source": No
 
 def response(kb_ids, documents=(), fallback=False, tokens=(10, 5)):
     return {"kb_ids": list(kb_ids), "routing_fallback": fallback, "no_answer": False, "answer": "a",
-            "sources": [{"number": n, "document": d} for n, d in enumerate(documents, start=1)],
+            "sources": [{"number": n, "chunk_id": "c{0}".format(n), "cited": n == 1, "document": d}
+                        for n, d in enumerate(documents, start=1)],
             "usage": {"input_tokens": tokens[0], "output_tokens": tokens[1],
                       "calls": [{"step": "route", "model": "m", "input_tokens": 1, "output_tokens": 1}]}}
 
@@ -52,6 +55,17 @@ class MetricsTest(unittest.TestCase):
     def test_call_estimate_counts_one_call_for_off_topic(self):
         self.assertEqual(5, run_eval.estimate_llm_calls([SINGLE, BOTH, OFF]))
 
+    def test_judge_adds_one_call_per_on_topic_question_and_one_possible_retry(self):
+        self.assertEqual(7, run_eval.estimate_llm_calls([SINGLE, BOTH, OFF], judge=True))
+        self.assertEqual(2, run_eval.max_judge_retry_calls([SINGLE, BOTH, OFF], judge=True))
+        self.assertEqual(0, run_eval.max_judge_retry_calls([SINGLE, BOTH, OFF]))
+
+    def test_context_recall_is_the_share_of_expected_sources_in_the_top_five(self):
+        self.assertEqual(1.0, run_eval.context_recall(SINGLE, response(["hw"], ["x", "a.pdf"])))
+        self.assertEqual(0.0, run_eval.context_recall(SINGLE, response(["hw"], ["x"] * 5 + ["a.pdf"])))
+        self.assertEqual(0.5, run_eval.context_recall(BOTH, response(["it", "hw"], ["p.pdf", "x"])))
+        self.assertIsNone(run_eval.context_recall(OFF, response([])))
+
     def test_eval_set_file_is_valid(self):
         items = run_eval.load_eval_set(demo_common.EVAL_SET_PATH)
         self.assertEqual(15, len(items))
@@ -63,6 +77,7 @@ class MetricsTest(unittest.TestCase):
         self.assertGreaterEqual(sum(1 for i in items if "table" in i["tags"]), 2)
         self.assertEqual(1, sum(1 for i in items if "paraphrase" in i["tags"]))
         self.assertEqual(29, run_eval.estimate_llm_calls(items))
+        self.assertEqual(43, run_eval.estimate_llm_calls(items, judge=True))
         allowed_tags = {"table", "paraphrase", "two_kb", "off_topic"}
         for item in items:
             self.assertEqual({"id", "question", "expected_kb", "expected_source", "expected_answer", "tags",
@@ -73,14 +88,23 @@ class MetricsTest(unittest.TestCase):
 
 class EvaluateTest(unittest.TestCase):
     class Client:
-        def __init__(self, outcomes):
+        def __init__(self, outcomes, verdicts=()):
             self.outcomes = outcomes
+            self.verdicts = list(verdicts)
+            self.judged = []
 
         def ask(self, question):
             outcome = self.outcomes.pop(0)
             if isinstance(outcome, Exception):
                 raise outcome
             return outcome
+
+        def evaluate_answer(self, question, answer, sources, expected_answer=None):
+            self.judged.append((question, answer, [s["chunk_id"] for s in sources], expected_answer))
+            verdict = self.verdicts.pop(0)
+            if isinstance(verdict, Exception):
+                raise verdict
+            return verdict
 
     def test_results_and_summary(self):
         client = self.Client([response(["hw"], ["a.pdf"], tokens=(100, 20)), response(["hw"], ["x"]),
@@ -97,6 +121,54 @@ class EvaluateTest(unittest.TestCase):
         self.assertEqual("09:30:00", results[0]["asked_at"])
         self.assertEqual("09:30:00", summary["first_asked_at"])
 
+    def test_judge_scores_on_topic_answers_only_and_records_failures(self):
+        verdict = {"faithfulness": 4, "answer_relevancy": 5, "unsupported_claims": ["x"], "reason": "ok",
+                   "judge_error": None, "usage": {"input_tokens": 50, "output_tokens": 10}}
+        bad_reply = dict(verdict, faithfulness=None, answer_relevancy=None, reason=None,
+                         judge_error="not usable after 2 attempts")
+        client = self.Client(
+            [response(["hw"], ["a.pdf"]), response(["hw"], ["x"]), response(["hw"], ["a.pdf"]), response([])],
+            verdicts=[verdict, bad_reply, ApiClientError("busy", "rate limited", code="llm_unavailable")])
+        lines = []
+        results = run_eval.evaluate(client, [SINGLE, SINGLE, SINGLE, OFF], out=lines.append, judge=True)
+        self.assertEqual(3, len(client.judged))  # not the off-topic question
+        self.assertEqual(("?", "a", ["c1"], "x"), client.judged[0])
+        self.assertEqual((4, 5, ["x"], "ok", None, 60),
+                         tuple(results[0][k] for k in ("faithfulness", "answer_relevancy", "unsupported_claims",
+                                                       "judge_reason", "judge_error", "judge_tokens")))
+        self.assertIn("not usable", results[1]["judge_error"])
+        self.assertIn("llm_unavailable", results[2]["judge_error"])
+        self.assertIsNone(results[3]["faithfulness"])
+        self.assertIn("faith 4 rel 5", lines[0])
+        self.assertIn("judge ERROR", lines[2])
+
+        summary = run_eval.summarize(results, judge=True)
+        # The unusable reply's tokens count too: the call was made and paid for.
+        self.assertEqual((1, 2, 4.0, 5.0, 120), (summary["judged_questions"], summary["judge_errors"],
+                                                summary["faithfulness"], summary["answer_relevancy"],
+                                                summary["judge_tokens"]))
+        self.assertEqual({"on_topic": 3, "hits": 2, "hit_at_5": 2 / 3, "context_recall": 2 / 3},
+                         summary["by_tag"]["table"])
+        table = "\n".join(run_eval.summary_table(summary))
+        self.assertIn("Faithfulness (1-5)", table)
+        self.assertIn("4.00 (n=1)", table)
+        self.assertIn("table: hit@5 / recall", table)
+        self.assertIn("Judge errors", table)
+
+    def test_without_judge_no_judge_calls_and_no_judge_rows(self):
+        client = self.Client([response(["hw"], ["a.pdf"])])
+        results = run_eval.evaluate(client, [SINGLE], out=lambda _l: None)
+        self.assertEqual([], client.judged)
+        summary = run_eval.summarize(results)
+        self.assertNotIn("faithfulness", summary)
+        self.assertNotIn("Faithfulness (1-5)", "\n".join(run_eval.summary_table(summary)))
+
+    def test_ask_error_is_not_judged(self):
+        client = self.Client([ApiClientError("busy", "rate limited", code="llm_unavailable")])
+        results = run_eval.evaluate(client, [SINGLE], out=lambda _l: None, judge=True)
+        self.assertEqual([], client.judged)
+        self.assertEqual(0.0, results[0]["context_recall"])
+
     def test_an_api_error_is_recorded_not_raised(self):
         client = self.Client([ApiClientError("busy", "rate limited", code="llm_unavailable")])
         results = run_eval.evaluate(client, [SINGLE], out=lambda _l: None)
@@ -108,25 +180,39 @@ class EvaluateTest(unittest.TestCase):
 
 class ProgressRowTest(unittest.TestCase):
     TEXT = ("## Evaluation numbers\n\n"
-            "| Date | Commit | Eval set size | Routing accuracy | Hit@5 | Faithfulness | Notes |\n"
-            "|---|---|---|---|---|---|---|\n"
+            "| Date | Commit | Eval set size | Routing accuracy | Hit@5 | Context recall | Faithfulness "
+            "| Answer relevancy | Notes |\n"
+            "|---|---|---|---|---|---|---|---|---|\n"
             "| | | | | | | No runs yet. The first run is in F6. |\n\n## AI-written code\n")
 
     def summary(self):
         return {"questions": 8, "routing_correct": 7, "routing_accuracy": 0.875, "on_topic": 7, "hits": 6,
-                "hit_at_5": 6 / 7, "total_tokens": 9000, "median_latency_seconds": 2.5,
-                "max_latency_seconds": 8.0, "errors": 0, "first_asked_at": "14:05:01", "last_asked_at": "14:09:30"}
+                "hit_at_5": 6 / 7, "context_recall": 6 / 7, "total_tokens": 9000, "judge_tokens": 0,
+                "median_latency_seconds": 2.5, "max_latency_seconds": 8.0, "errors": 0,
+                "first_asked_at": "14:05:01", "last_asked_at": "14:09:30", "judged": False,
+                "by_tag": {"table": {"on_topic": 2, "hits": 1, "hit_at_5": 0.5, "context_recall": 0.5}}}
 
     def test_row_replaces_the_placeholder_and_keeps_the_rest(self):
         row = run_eval.progress_row(self.summary(), "2026-10-23", "abc123")
         self.assertIn("88% (7/8)", row)
         self.assertIn("86% (6/7)", row)
         self.assertIn("asked 14:05:01-14:09:30 local", row)
+        self.assertIn("| 0.86 | not run | not run |", row)
+        self.assertIn("table questions hit@5 50% (1/2)", row)
+        self.assertEqual(9, row.count("|") - 1)
         updated = run_eval.add_progress_row(self.TEXT, row)
         self.assertNotIn("No runs yet", updated)
         lines = updated.split("\n")
         self.assertTrue(lines[4].startswith("| 2026-10-23 | abc123 | 8 |"))
         self.assertIn("## AI-written code", updated)
+
+    def test_judged_row_has_scores_and_the_label(self):
+        summary = dict(self.summary(), judged=True, judged_questions=7, judge_errors=1, faithfulness=4.5,
+                       answer_relevancy=4.0, judge_tokens=700)
+        row = run_eval.progress_row(summary, "2026-12-01", "abc", label="BASELINE")
+        self.assertIn("| 4.50 (n=7) | 4.00 (n=7) | **BASELINE**;", row)
+        self.assertIn("9000 tokens (700 judge)", row)
+        self.assertIn("1 judge error(s)", row)
 
     def test_second_row_goes_above_the_first(self):
         first = run_eval.add_progress_row(self.TEXT, "| first |")
@@ -141,6 +227,17 @@ class MainTest(unittest.TestCase):
             client_class.return_value.list_kbs.return_value = []
             self.assertEqual(1, run_eval.main(["--no-progress"]))
         client_class.return_value.ask.assert_not_called()
+
+    def test_judge_run_prints_the_planned_calls_before_asking(self):
+        printed = []
+        with mock.patch.object(run_eval, "ApiClient") as client_class, \
+                mock.patch("builtins.input", return_value="n"), \
+                mock.patch("builtins.print", side_effect=lambda *a, **k: printed.append(" ".join(map(str, a)))):
+            client_class.return_value.list_kbs.return_value = []
+            self.assertEqual(1, run_eval.main(["--no-progress", "--judge"]))
+        self.assertIn("43 LLM calls planned, up to 57 if every judge reply needs its retry", printed[0])
+        client_class.return_value.ask.assert_not_called()
+        client_class.return_value.evaluate_answer.assert_not_called()
 
     def test_an_unreachable_api_stops_before_asking(self):
         with mock.patch.object(run_eval, "ApiClient") as client_class:
@@ -159,10 +256,18 @@ class MainTest(unittest.TestCase):
                     mock.patch.object(run_eval, "git_commit_label", return_value="abc"):
                 client_class.return_value.list_kbs.return_value = []
                 client_class.return_value.ask.return_value = response(["hw"], ["a.pdf"])
-                code = run_eval.main(["--yes", "--no-progress", "--eval-set", path])
+                client_class.return_value.evaluate_answer.return_value = {
+                    "faithfulness": 5, "answer_relevancy": 5, "reason": "ok", "judge_error": None}
+                code = run_eval.main(["--yes", "--no-progress", "--judge", "--label", "BASELINE",
+                                      "--eval-set", path])
             saved = os.listdir(runs) if os.path.isdir(runs) else []
+            with open(os.path.join(runs, saved[0]), encoding="utf-8") as handle:
+                run = json.load(handle)
         self.assertEqual(0, code)
         self.assertEqual(1, len(saved))
+        self.assertEqual("BASELINE", run["label"])
+        self.assertEqual(5.0, run["summary"]["faithfulness"])
+        self.assertEqual(5, run["results"][0]["faithfulness"])
 
 
 if __name__ == "__main__":

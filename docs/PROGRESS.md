@@ -6,9 +6,9 @@ it unless you need that detail, and then Grep it.
 
 ## Now
 
-- **Branch:** `ethan/final-plan`, local-only, from `main` (`b9dfc4a`). Docs and data only: Phase 0 of `docs/FINAL_PLAN.md`.
-- **Current feature:** Phase 0 re-plan (done, see the archive's 2026-12-01 entry). Coach mode has ended; Claude builds F7-F13 to the 2026-12-01 decisions below.
-- **Next (final demo 2026-12-08):** Phase 1 F11 Judge Agent + BASELINE eval row; Phase 2 F8 Table Challenge + F9 recommendation; Phase 3 F7 re-ranking; Phase 4 F12 usage and cost, KB enable/disable, F13 provenance and freshness; Phase 5 demo hardening. Backup video still not recorded.
+- **Branch:** `ethan/f11-judge`, local-only, from `main` (`e5a85ba`, Phase 0 merged as PR #12).
+- **Current feature:** none. F11 Judge Agent done with the BASELINE row (2026-12-01, Ethan approved 43 calls); session details in the archive.
+- **Next (final demo 2026-12-08):** Phase 2 F8 Table Challenge + F9 recommendation; Phase 3 F7 re-ranking; Phase 4 F12 usage and cost, KB enable/disable, F13 provenance and freshness; Phase 5 demo hardening. Backup video still not recorded.
 - **Waiting on people:** PMs or sponsor to certify `q01`-`q15` (all `certified: false`); someone to confirm the blank MANIFEST URLs.
 - **Ethan by hand:** your `.env` line 11 points at the deleted `docs/decisions.md`.
 - **Live risks:** Gemini latency varies (1-79 s per `/ask`; warm up first); free-tier quota (each `/ask` is 2 calls); baseline retrieval splits datasheet tables. Final demo 2026-12-08. Old countdown: archive.
@@ -26,8 +26,8 @@ it unless you need that detail, and then Grep it.
 | F6 | Demo readiness: seed, eval set and script, demo script, fallbacks | Done (video not recorded) | `ethan/f6-demo` | `3418beb` (PR #9) |
 | - | Demo launcher: `start_demo.bat`, `stop_demo.bat`, added 2026-10-26 | Done | `ethan/demo-launcher` | `153dff4` (PR #10) |
 | - | Delete a document (API + UI), added 2026-10-27 | Done | `ethan/delete-document` | `74198cd` (PR #11) |
-| - | Phase 0: final re-plan, certified set (15 q), MANIFEST URLs, 2026-12-01 | Done | `ethan/final-plan` | (this commit) |
-| F11 | Certified questions and Judge Agent | Phase 1 | | |
+| - | Phase 0: final re-plan, certified set (15 q), MANIFEST URLs, 2026-12-01 | Done | `ethan/final-plan` | `b129162` (PR #12) |
+| F11 | Certified questions and Judge Agent | Done (questions not certified yet) | `ethan/f11-judge` | `1fbf6df` + docs commit |
 | F8 | Table Challenge (Claude builds; coach mode ended) | Phase 2 | | |
 | F9 | Strategy recommendation (Claude builds) | Phase 2 | | |
 | F7 | Re-ranking (Claude builds) | Phase 3 | | |
@@ -49,7 +49,7 @@ Earlier work (tasks 1-3 by Erynn, extraction, chunking, kb_id) and the old task-
 - **F12 (Ethan, 2026-12-01):** one SQLite query log row per `/ask` (kb_ids, tokens in/out per call, latency, estimated cost from per-model prices in config); ingestion token cost shown as 0 (local embeddings).
 - **F13 (Ethan, 2026-12-01):** provenance = document, page, KB, source URL from MANIFEST, ingested-at; freshness = age since ingestion, stale past a configurable number of days.
 - **Eval set format (Claude, 2026-12-01):** added `tags` (`table`, `paraphrase`, `two_kb`, `off_topic`) to report groups without hand lists, and `certified` (false until the PMs or sponsor sign off).
-
+- **F11 build (Claude, 2026-12-01):** the eval script judges through `POST /evaluate/answer` (it stays an HTTP client); the judge sees the full text of the cited chunks (every given chunk if none is cited); off-topic questions aren't judged; an answer without claims scores faithfulness 5, and declining when the chunks hold the answer scores relevancy 1; `GEMINI_JUDGE_THINKING` defaults to `low`; the eval table gains Context recall and Answer relevancy columns.
 - **Delete document (Ethan, 2026-10-27):** hard delete, in order: SQLite rows (the source of truth), Chroma vectors by `document_id`, BM25 invalidate, stored upload file; each cleanup step safe to re-run; 404 unknown, 409 while queued or processing. Rejected: soft delete (a deleted-status filter in every read path adds risk and there's no recovery need yet; revisit with versioning in November) and vectors-first (a crash would leave a document that looks present but returns nothing; SQLite-first leaves only orphaned index entries a re-run can clean).
 - **Demo launcher (2026-10-26):** background processes via `cmd /c` with log redirects; PIDs in `logs/demo.pids` (git-ignored); busy ports are reported, never killed; Streamlit runs `--server.headless true` (the script opens the browser itself).
 - **Stack:** Python 3.11 `.venv`; FastAPI (slim); SQLite, single writer, WAL, no migrations; Chroma per KB; BM25 per KB; bge-small on CPU; Gemini free tier behind a provider interface.
@@ -63,7 +63,7 @@ Earlier work (tasks 1-3 by Erynn, extraction, chunking, kb_id) and the old task-
 - **Router:** LLM classification from the KB descriptions with 4 few-shots and a JSON reply; an invalid reply falls back to every KB; examples only for configured KBs; no repair of bad ids.
 - **`/ask` errors:** 501 until `route()` exists; 503 when the LLM stays unavailable; other LLM errors and a contract-breaking `route()` → 500.
 - **`/ask` answer:** merged top 10 in the prompt; no hits → the no-answer sentence without a call; every prompted chunk returned with `cited` and a 300-character snippet.
-- **Prompts:** the grounding prompt (`agent_answer.py`) and routing prompt (`agent_router.py`) are approved; changing either needs Ethan's approval.
+- **Prompts:** the grounding prompt (`agent_answer.py`) and routing prompt (`agent_router.py`) are approved; changing either needs Ethan's approval. The judge prompt (`evaluation_judge.py`, F11) is not approved yet.
 - **Merge contract:** `merge_ranked_lists(ranked_lists, k=60, top_n=10)` → `fused_score` and `sources`, ties by `chunk_id`; ValueError for a bad `k` or `top_n`; repeats and extra fields not policed.
 - **Vector filter:** Chroma `document_id $in` the `success` IDs, plus a SQLite check; ranks reassigned 1..n.
 - **`/search`:** returns 200 with the raw lists when the merge fails (`merge_error`); `kb_ids` defaults to every KB; `top_k`/`top_n` 1-100.
@@ -82,7 +82,7 @@ Earlier work (tasks 1-3 by Erynn, extraction, chunking, kb_id) and the old task-
 - Chroma test flake: `InternalError: Error finding id` from `collection.query`, rare (about 1 in 10 full runs, more in looped API tests). Re-run; never seen on the real server.
 - `gemini-3.8-flash` rejects `minimal` thinking (400; set both thinking variables to `low`). `gemini-2.5-flash` is listed but returns 404 for this key.
 - The Gemini SDK seems to send the client timeout as the server deadline (unverified), so a call slower than 20 s becomes a retried 504.
-- `AskApiTestCase` reads `.env`; setting the thinking variables there would break its assertions.
+- `AskApiTestCase` reads `.env`; setting the thinking variables (now also `GEMINI_JUDGE_THINKING`) there would break its assertions.
 - With 3 or more KBs, the router fallback would exceed the 2-KB cap and `/ask` would return 500.
 - `merge_ranked_lists` accepts a NaN or infinite `k` (not reachable from `/search`).
 - The RPi 5 product brief (52.9 MB) is over the 25 MB limit, so it isn't indexed.
@@ -94,8 +94,8 @@ Earlier work (tasks 1-3 by Erynn, extraction, chunking, kb_id) and the old task-
 - UI: the KB table on Documents refreshes only on a full rerun; the status table refreshes every 2 s while needed.
 - UI: `ui/ui_messages.py` copies the error codes, so a new code needs a line there (otherwise the API's message shows).
 - UI: `.streamlit/config.toml` is read only when Streamlit starts from the repo root, and its 25 MB must match `INGESTION_MAX_FILE_SIZE_MB`.
-- q04 (approvers table in `Process_UserData.pdf`) misses hit@5 and gets the no-answer reply (one run, 2026-10-22): the table-heavy short document loses to the long policy. Demo step 5 uses it; F8 and F7 should move it. Three other table questions answered correctly.
-- Latency by time of day (2026-10-22): `/ask` 29-79 s at about 11:30, 1.4-2.0 s at 14:36 (first question 13 s, model load). Cause unconfirmed.
+- q04 (approvers table in `Process_UserData.pdf`) misses hit@5 and gets the no-answer reply (2026-10-22 and the 2026-12-01 BASELINE): the table-heavy short document loses to the long policy. Demo step 5 uses it; F8 and F7 should move it. The other 4 table questions hit.
+- Latency by time of day: `/ask` 29-79 s at about 11:30 and 1.4-2.0 s at 14:36 on 2026-10-22; on 2026-12-01 at 17:14 the first `/ask` took 110 s, then median 2.3 s with some 18-26 s. Cause unconfirmed.
 - `/ask` snippets can start mid-word (overlapping chunks); cosmetic.
 - Expected test noise: pypdf "invalid pdf header"/"EOF marker" lines and Streamlit "missing ScriptRunContext" warnings.
 
@@ -111,13 +111,14 @@ For Ethan:
 5. Have the PMs confirmed the KB topics? (Only config and corpus change.)
 6. Confirm the AI-written code list; pre-2026-10-20 entries are inferred from commits.
 7. Still open: PR review and CI with Erynn, `httpx` vs `httpx2`, retiring the unused stage contracts.
-8. Who certifies `q01`-`q15`, and by when? *Rec:* Benson and Nityanand check each against the page listed in the archive's 2026-12-01 entry by Dec 4, before the BASELINE row is quoted as certified.
+8. Who certifies `q01`-`q15`, and by when? *Rec:* Benson and Nityanand check each against the page listed in the archive's 2026-12-01 entry by Dec 4, before the BASELINE row is quoted as certified. q11's sources disagree (Pico W datasheet: available until at least January 2028; product guide: production lifetime January 2036); *Rec:* the certifier picks, and the expected answer names both.
 
 ## Evaluation numbers
 
-| Date | Commit | Eval set size | Routing accuracy | Hit@5 | Faithfulness | Notes |
-|---|---|---|---|---|---|---|
-| 2026-10-22 | 0ec3924-dirty | 8 | 100% (8/8) | 86% (6/7) | not run | 24624 tokens; latency median 1.8 s, max 13.0 s; asked 14:36:08-14:36:32 local; q04 missed: top 5 were all `policy-utdbp3096.pdf`, so no-answer |
+| Date | Commit | Eval set size | Routing accuracy | Hit@5 | Context recall | Faithfulness | Answer relevancy | Notes |
+|---|---|---|---|---|---|---|---|---|
+| 2026-12-01 | 1fbf6df | 15 | 100% (15/15) | 93% (13/14) | 0.93 | 4.92 (n=13) | 4.62 (n=13) | **BASELINE**; table questions hit@5 80% (4/5); 65653 tokens (15890 judge); latency median 2.3 s, max 110.0 s; asked 17:13:47-17:17:45 local; 1 judge error(s): q06 `llm_unavailable` after the retries (its hit@5 counts); q04 MISS again: no-answer, judge relevancy 1; q11 faith 4 rel 4: the answer cited the Pico W datasheet's "at least January 2028", not the guide's January 2036; q01 took 110 s (cold start). "-dirty" was only Ethan's uncommitted FINAL_PLAN.md edit |
+| 2026-10-22 | 0ec3924-dirty | 8 | 100% (8/8) | 86% (6/7) | not measured | not run | not run | 24624 tokens; latency median 1.8 s, max 13.0 s; asked 14:36:08-14:36:32 local; q04 missed: top 5 were all `policy-utdbp3096.pdf`, so no-answer |
 
 ## AI-written code
 
@@ -126,6 +127,7 @@ code is never on this list; coach pieces Claude wrote while coach mode was pause
 
 | Date | Files | Tool | Reviewed by | Notes |
 |---|---|---|---|---|
+| 2026-12-01 | `backend/app/evaluation/evaluation_judge.py`; `POST /evaluate/answer` in `api_app.py`; `judge_thinking` in `agent_config.py`, `.env.example`; `ApiClient.evaluate_answer`, the Judge section on the Ask page; `scripts/run_eval.py` (`--judge`, `--label`, context recall, per-tag summary, new table columns); `test_evaluation_judge.py`, `test_api_evaluate.py`, config, UI and eval test additions | Claude Code | Ethan (to review; approve the judge prompt) | F11 |
 | 2026-12-01 | `data/eval/eval_set.jsonl` (q09-q15, `tags`, `certified`); `test_eval_set_file_is_valid` in `scripts/tests/test_run_eval.py`; MANIFEST URL check; SPEC re-plan; AGENTS.md coach-mode paragraph (ended); this file | Claude Code | Ethan; PMs or sponsor (questions) | Phase 0 |
 | 2026-10-27 | `DELETE /kbs/{kb_id}/documents/{document_id}` and cleanup in `api_app.py`; `delete_document` in the status repository (Erynn's); `document_busy` in the error model and `api_errors.py`; `ApiClient.delete_document`, `document_busy` text and the Delete section on Documents; `test_api_delete_document.py` and UI test additions | Claude Code | Ethan (to review), Erynn (her repository and error model) | Delete document |
 | 2026-10-26 | `scripts/start_demo.ps1`, `scripts/stop_demo.ps1`, `start_demo.bat`, `stop_demo.bat`; DEMO_SCRIPT "Quick start"; `logs/` in `.gitignore` | Claude Code | Ethan (to review) | Demo launcher |

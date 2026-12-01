@@ -24,7 +24,8 @@ from agent.agent_config import (
 
 KB_IDS = ("it_policies", "hw_datasheets")
 AGENT_ENV = ("LLM_PROVIDER", "GEMINI_MODEL", "GEMINI_API_KEY", "LLM_MAX_RETRIES", "KB_DESCRIPTIONS_PATH",
-             "GEMINI_ROUTER_THINKING", "GEMINI_ANSWER_THINKING", "GEMINI_TIMEOUT_SECONDS")
+             "GEMINI_ROUTER_THINKING", "GEMINI_ANSWER_THINKING", "GEMINI_TIMEOUT_SECONDS",
+             "GEMINI_JUDGE_THINKING")
 
 
 class TestAgentConfig(unittest.TestCase):
@@ -43,6 +44,7 @@ class TestAgentConfig(unittest.TestCase):
         self.assertEqual(config.kb_descriptions_path, DEFAULT_KB_DESCRIPTIONS_PATH)
         self.assertEqual(DEFAULT_GEMINI_MODEL, "gemini-3.5-flash-lite")
         self.assertEqual((config.router_thinking, config.answer_thinking), ("minimal", "minimal"))
+        self.assertEqual(config.judge_thinking, "low")
         self.assertEqual(config.timeout_seconds, DEFAULT_GEMINI_TIMEOUT_SECONDS)
         self.assertEqual(DEFAULT_GEMINI_TIMEOUT_SECONDS, 20.0)
 
@@ -51,6 +53,12 @@ class TestAgentConfig(unittest.TestCase):
                                   GEMINI_TIMEOUT_SECONDS="7.5")
         self.assertEqual((config.router_thinking, config.answer_thinking, config.timeout_seconds),
                          ("low", "high", 7.5))
+
+    def test_judge_thinking_override_and_fallback(self):
+        self.assertEqual("minimal", self.config_with(GEMINI_JUDGE_THINKING="Minimal").judge_thinking)
+        with self.assertLogs("agent.agent_config", level="WARNING"):
+            self.assertEqual("low", self.config_with(GEMINI_JUDGE_THINKING="max").judge_thinking)
+        self.assertEqual("low", self.config_with().as_dict()["judge_thinking"])
 
     def test_invalid_thinking_falls_back_with_a_warning(self):
         for raw in ("none", "off", "0"):
