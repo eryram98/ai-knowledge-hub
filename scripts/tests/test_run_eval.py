@@ -54,13 +54,21 @@ class MetricsTest(unittest.TestCase):
 
     def test_eval_set_file_is_valid(self):
         items = run_eval.load_eval_set(demo_common.EVAL_SET_PATH)
-        self.assertEqual(8, len(items))
-        self.assertEqual(len(items), len({i["id"] for i in items}))
+        self.assertEqual(15, len(items))
+        self.assertEqual([f"q{n:02d}" for n in range(1, 16)], [i["id"] for i in items])
         self.assertEqual(1, sum(1 for i in items if i["expected_kb"] == "none"))
         self.assertEqual(1, sum(1 for i in items if isinstance(i["expected_kb"], list)))
-        self.assertEqual(15, run_eval.estimate_llm_calls(items))
+        self.assertGreaterEqual(sum(1 for i in items if i["expected_kb"] == "hw_datasheets"), 5)
+        self.assertGreaterEqual(sum(1 for i in items if i["expected_kb"] == "it_policies"), 5)
+        self.assertGreaterEqual(sum(1 for i in items if "table" in i["tags"]), 2)
+        self.assertEqual(1, sum(1 for i in items if "paraphrase" in i["tags"]))
+        self.assertEqual(29, run_eval.estimate_llm_calls(items))
+        allowed_tags = {"table", "paraphrase", "two_kb", "off_topic"}
         for item in items:
-            self.assertEqual({"id", "question", "expected_kb", "expected_source", "expected_answer"}, set(item))
+            self.assertEqual({"id", "question", "expected_kb", "expected_source", "expected_answer", "tags",
+                              "certified"}, set(item))
+            self.assertIs(False, item["certified"])
+            self.assertLessEqual(set(item["tags"]), allowed_tags)
 
 
 class EvaluateTest(unittest.TestCase):

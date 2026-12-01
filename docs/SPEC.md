@@ -5,7 +5,8 @@ Source of truth for scope, architecture and the feature order. The running log i
 
 Sponsor: MSE Technology. Course: BUAN/MIS 6399, Fall 2026.
 Milestones: progress-report demo **2026-10-27** (solid MVP). Final demo and sponsor
-walkthrough **2026-12-08**.
+walkthrough **2026-12-08**. The final build plan, phase by phase, is `docs/FINAL_PLAN.md`;
+section 6 below holds its scope and "Done when".
 
 ## 1. Goal, users and value
 
@@ -70,6 +71,8 @@ is added.
 | F2 | `sentence-transformers==6.1.0`, `torch==2.14.1`, `chromadb==1.5.9`, `rank-bm25==0.2.2` (Chroma also pulls in `uvicorn[standard]`, opentelemetry, kubernetes and grpcio) |
 | F4 | `google-genai==2.28.0` (2.31.0 was less than two weeks old on 2026-10-20) |
 | F5 | `streamlit==1.65.0` (needs 1.37 or later for `st.fragment(run_every=...)`; 1.66.x was less than two weeks old on 2026-10-22). Adds about 255 MB to the venv. |
+| F8 | `pdfplumber` (approved by Ethan in `docs/FINAL_PLAN.md`; pin chosen when added) |
+| F7 | none: the cross-encoder runs through the existing `sentence-transformers` |
 
 **How to run** (Windows PowerShell, repo root):
 
@@ -170,8 +173,13 @@ and `batch_limit_exceeded` → 400; `not_found` → 404; `file_too_large` → 41
   approved flexibility, so the UI is Streamlit. This is recorded as a deviation in
   PROGRESS.md. Because Streamlit only talks HTTP to the API, a JavaScript UI could
   replace it later without backend changes.
-- **Out of scope** (documented as future work, not built): graph retrieval, SQL or
-  spreadsheet querying, RBAC, Azure deployment, production security.
+- **Out of scope** (documented as future work, not built; decided 2026-12-01):
+  - F10 duplicate handling beyond the current policy (`INGESTION_DUPLICATE_POLICY`, `allow`
+    in the dev setup).
+  - A working MCP server. Only the architecture is documented: how an MCP server would
+    expose `search_knowledge` and `ask` tools over the same service layer.
+  - RBAC, graph retrieval, SQL or spreadsheet querying.
+  - Azure deployment, production security.
 
 ## 4. Architecture
 
@@ -179,26 +187,34 @@ and `batch_limit_exceeded` → 400; `not_found` → 404; `file_too_large` → 41
 upload (UI/API) → intake + validation → SQLite status (queued)
       → queue → worker: extract → chunk → persist → embed + index (Chroma, BM25)
 question (UI/API) → router (which KB?) → per-KB vector + BM25 search
-      → merge (RRF) → [re-rank, after Oct 27] → LLM answer from chunks only
-      → answer + sources (document, page, KB) + routed KB
+      → merge (RRF, top 20) → cross-encoder re-rank (top 10, F7) → LLM answer from chunks only
+      → answer + sources (document, page, KB, source URL, ingested-at) + routed KB
+      → query log (tokens, latency, estimated cost; F12) → optional Judge Agent (F11)
 ```
 
-| Part | What it does | Coach mode | Owner | Status |
+**Coach mode ended (Ethan, 2026-12-01).** Ethan can no longer write the coach pieces
+before the final demo, so Claude Code builds F7-F13 to the decisions recorded in PROGRESS.md
+(2026-12-01) and lists them in its AI-written code list. Ethan still has to explain each
+decision in the oral Q&A; `docs/FINAL_PLAN.md` lists, per phase, what Ethan must be able to explain.
+
+| Part | What it does | Coach mode (ended 2026-12-01) | Owner | Status |
 |---|---|---|---|---|
 | Ingestion core | config, errors, metadata contract, upload intake, queue, worker, status lifecycle | No | Erynn (tasks 1-3), Ethan (kb_id) | Done |
 | Extraction | TXT, MD, pypdf PDF baseline | No | Ethan | Done |
-| Table Challenge | table-aware extractor and table-safe chunker beside the baseline, measured against it | **Yes** | Ethan | F8 |
+| Table Challenge | table-aware extractor and table-safe chunker beside the baseline, measured against it | Was yes; Claude builds | Ethan | F8 (Phase 2) |
 | Chunking baseline | fixed-size character chunker, persisted per chunker name | No | Ethan | Done |
-| Strategy recommendation | analyze each document's structure and recommend a chunking and indexing strategy, shown in the UI | **Yes** | Ethan | F9 |
+| Strategy recommendation | analyze each document's structure and recommend a chunking and indexing strategy, shown in the UI | Was yes; Claude builds | Ethan | F9 (Phase 2) |
 | Embeddings and indexing | bge-small embeddings, per-KB Chroma collection, per-KB BM25 index | No | Ethan | F2 |
 | Retrieval plumbing | per-KB vector and keyword search returning separate ranked lists | No | Ethan | F3 |
-| Hybrid merge (RRF) | merge the two ranked lists | **Yes** | Ethan | F3 |
-| Re-ranking | re-rank the merged list | **Yes** | Ethan | F7 |
-| Query routing | pick the KB or KBs for a question | **Yes** (paused until after Oct 27; Claude wrote it to Ethan's design, Ethan reviews) | Ethan | F4 |
+| Hybrid merge (RRF) | merge the two ranked lists | Yes (Ethan wrote it) | Ethan | Done (F3) |
+| Re-ranking | re-rank the merged list with a local cross-encoder | Was yes; Claude builds | Ethan | F7 (Phase 3) |
+| Query routing | pick the KB or KBs for a question | Was yes; Claude wrote it to Ethan's design | Ethan | Done (F4); skip disabled KBs and fix the 3+ KB fallback in Phase 4 |
 | Agent and LLM | provider interface (Gemini by default), grounded prompt, no-answer path | No | Ethan | F4 |
 | API | FastAPI endpoints for upload, status, inventory and ask | No | Ethan | F1, F4 |
 | UI | Streamlit Documents and Ask pages | No | Ethan (Claude-built) | F5 |
-| Evaluation | eval set, routing accuracy, hit@5, later Judge Agent | No (Judge: no) | Ethan | F6, F11 |
+| Evaluation | certified eval set, routing accuracy, hit@5, context recall, Judge Agent (faithfulness, answer relevancy) | No | Ethan | F6 done; F11 (Phase 1) |
+| Operations | query log, token and cost visibility, KB enable/disable | No | Ethan | F12 (Phase 4) |
+| Provenance and freshness | source URL, ingested-at, age and stale flag on sources and documents | No | Ethan | F13 (Phase 4) |
 
 ## 5. Quality and evaluation
 
@@ -206,12 +222,21 @@ question (UI/API) → router (which KB?) → per-KB vector + BM25 search
 object per line:
 
 ```json
-{"id": "q01", "question": "...", "expected_kb": "it_policies", "expected_source": "<file name from MANIFEST.md>", "expected_answer": "..."}
+{"id": "q01", "question": "...", "expected_kb": "it_policies", "expected_source": "<file name from MANIFEST.md>", "expected_answer": "...", "tags": ["table"], "certified": false}
 ```
 
 `expected_kb` is a KB ID, a list of KB IDs for questions that span KBs, or `"none"`
 for off-topic questions. For off-topic questions `expected_source` is `null` and
 `expected_answer` describes the "not in the knowledge base" reply.
+
+**Certified question set (F11, 2026-12-01).** 15 questions, `q01`-`q15`: at least 5 hardware,
+5 policy, 2 table, 1 two-KB, 1 off-topic and 1 paraphrase that shares no keywords with its
+source. Every question was written from a page of an indexed document. `tags` is a list from
+`table`, `paraphrase`, `two_kb`, `off_topic` (empty for a plain question), so results can be
+reported per group. `certified` is `false` until the PMs or the sponsor have checked the
+question and expected answer against the source; only they set it to `true`. The set is fixed
+before F8 and F7 change retrieval, so it measures their effect against a stable baseline. A
+test in `scripts/tests` checks the set's shape and coverage.
 
 **Reported numbers.** Each run's numbers are logged in PROGRESS.md with the date and
 commit.
@@ -219,10 +244,15 @@ commit.
   `expected_kb`.
 - **Retrieval hit@5:** the share of on-topic questions where `expected_source` appears
   among the top 5 retrieved chunks' documents.
-- **Answer faithfulness** (later, F11): the Judge Agent scores whether each answer is
-  supported by its cited chunks.
-- **Table Challenge** (F8): retrieval precision on table questions and index size,
-  baseline against the table-aware method.
+- **Context recall** (F11): the share of `expected_source` documents found among the top 5
+  chunks' documents (1 or 0 for one source, 0, 0.5 or 1 for two). No LLM.
+- **Faithfulness and answer relevancy** (F11): the Judge Agent scores each answer 1-5 with a
+  one-line reason: faithfulness = its claims are supported by the cited chunks; relevancy = it
+  answers the question asked.
+- **Table Challenge** (F8): hit@5 and context recall on the `table` questions, chunk count,
+  table chunk count and index size on disk, baseline against `table_aware`.
+- **Re-ranking** (F7): hit@5 and context recall with and without re-ranking, plus the latency
+  it adds per query.
 
 ## 6. Features in order
 
@@ -305,26 +335,97 @@ Each feature is sized for one session and ends with every check passing and a co
     rate-limit plan.
   - Numbers are logged in PROGRESS.md.
 
-### After 2026-10-27
+### Final build for 2026-12-08 (re-planned 2026-12-01)
 
-- **F7: Re-ranking (coach).** Re-rank the merged list, for example with a small local
-  cross-encoder. Report hit@5 with and without re-ranking.
-- **F8: Table Challenge (coach).**
-  - Add a table-aware extractor and a table-safe chunker beside the baselines.
-  - Pick 2-3 public table-heavy documents and write 5-10 table questions.
-  - Compare retrieval precision and index size against the baseline, and save the
-    results table.
-- **F9: Strategy recommendation (coach).** Analyze each document's structure
-  (headings, tables, length), recommend a chunking and indexing strategy, and show
-  it in the UI.
-- **F10: Duplicate handling.** Compute a checksum at intake and apply the configured
-  policy. Exact duplicates are blocked with clear feedback.
-- **F11: Certified questions and Judge Agent.** Certified Q&A pairs, plus a Judge
-  Agent that scores faithfulness. Report faithfulness alongside the other numbers.
-- **F12: Token and cost tracking.** Tokens and estimated cost per query and per KB,
-  shown in the UI.
-- **F13: Provenance and freshness.** Provenance per answer and a freshness indicator
-  per document and KB (sponsor minimum, item 7).
+Coach mode has ended (section 4): Claude builds every piece below to the decisions recorded in
+PROGRESS.md on 2026-12-01. Phases run in this order, one `ethan/<feature>` branch each, off
+up-to-date `main`. The step-by-step prompts and manual checks are in `docs/FINAL_PLAN.md`.
+If time runs short, cut Phase 5 polish first, then Phase 4 charts (keep the numbers); never F8,
+F7 or F11.
+
+**Phase 0: re-plan (2026-12-01).** This spec and PROGRESS.md updated, decisions recorded, the
+certified question set (section 5) written, MANIFEST URLs checked.
+
+**Phase 1, F11: Certified questions and Judge Agent.**
+- *Done when:*
+  - A Judge Agent behind the LLM provider interface takes the question, answer, cited chunks'
+    text and expected answer, and returns JSON: `faithfulness` 1-5, `answer_relevancy` 1-5,
+    `unsupported_claims`, `reason`. Invalid JSON gets one retry, then is recorded as
+    `judge_error`; a run never crashes on it.
+  - `scripts/run_eval.py --judge` (off by default) records per question: routing correct,
+    hit@5, context recall, judge scores, tokens and latency; prints a summary table and writes a
+    JSON run file to `data/eval/runs/` (git-ignored). It prints the planned call count and asks
+    before more than 20 LLM calls.
+  - `POST /evaluate/answer` judges one answer; the Ask page has a "Judge this answer" button
+    showing both scores and the reason.
+  - The BASELINE row (fixed-size chunks, no re-ranker) is in PROGRESS.md's evaluation numbers.
+  - Every test mocks the LLM.
+
+**Phase 2, F8: Table Challenge.**
+- *Done when:*
+  - A table-aware PDF extractor (pdfplumber) sits beside `PdfTextExtractor`. Each table becomes
+    a Markdown block with a caption line "Table from <document>, page N"; text outside tables
+    goes to the existing fixed-size chunker.
+  - A table-safe chunker emits one chunk per table when it fits the size limit; otherwise it
+    splits by rows and repeats the header row in every chunk. Chunks carry
+    `chunk_type` = `text` or `table`.
+  - `INGESTION_CHUNKING_STRATEGY` = `baseline` or `table_aware` (default `table_aware`), recorded
+    per document; `seed_corpus.py` uses the default.
+  - Both strategies are measured on both KBs: chunk count, table chunk count, index size on
+    disk, hit@5 and context recall (the judge only if Ethan approves the calls). The results are
+    in PROGRESS.md and `docs/TABLE_CHALLENGE.md` (method, numbers, q04 and a flash-memory
+    example before and after, limitations).
+
+**Phase 2, F9: Strategy recommendation.**
+- *Done when:*
+  - A rule-based structure analyzer runs after extraction: page count, table count, share of
+    characters in tables, heading density, average line length → a recommended strategy with a
+    one-line reason, stored per document.
+  - `GET /documents` and `GET /documents/{id}` return it; the Documents page shows
+    "Recommended strategy", "Applied strategy" and the reason.
+
+**Phase 3, F7: Re-ranking.**
+- *Done when:*
+  - A `Reranker` interface with a cross-encoder implementation
+    (`cross-encoder/ms-marco-MiniLM-L-6-v2`, CPU, loaded once like the embedder, offline-safe).
+  - `/ask` and `/search` take the RRF top `RERANK_CANDIDATES` (20), re-rank, and keep the top
+    10. `RERANK_ENABLED` (default true) switches it off for before/after runs. `/search`
+    returns both orders with scores; the Ask page shows each source's RRF rank and re-ranked
+    position.
+  - The eval is run with and without re-ranking (`table_aware` chunks both times): hit@5,
+    context recall and the latency added per query are logged.
+  - Tests use a fake re-ranker; one opt-in real-model test follows the `RUN_MODEL_TESTS`
+    pattern.
+
+**Phase 4, F12: Token and cost visibility, and KB enable/disable.**
+- *Done when:*
+  - Each `/ask` writes one query log row in SQLite: timestamp, question, routed `kb_ids`,
+    tokens in and out per LLM call (route, answer, judge), latency and estimated cost from
+    per-model prices in config (with their source and date).
+  - `GET /usage` returns totals and per-KB figures (tokens, cost, query count, average latency)
+    for today and all time. Ingestion shows 0 model tokens (embeddings are local) and its chunk
+    counts.
+  - KBs can be disabled: a stored flag, `PATCH /kbs/{kb_id}` with `{"enabled": bool}`; the
+    router and `/search` skip disabled KBs; with every KB disabled, `/ask` returns the no-answer
+    reply. The 3+ KB router fallback issue is fixed.
+  - An Operations page shows the KB toggles, usage totals, the per-KB table and cost per query.
+
+**Phase 4, F13: Provenance and freshness.**
+- *Done when:*
+  - Sources carry the document, page, KB, source URL (from MANIFEST.md), `ingested_at` and age.
+  - A document is flagged stale past `FRESHNESS_STALE_DAYS` (default 180). The Documents page
+    shows each document's age; Ask sources show "ingested N days ago".
+
+**Phase 5: Demo hardening.**
+- *Done when:*
+  - `docs/DEMO_SCRIPT.md` covers the Dec 8 flow with exact questions and fallbacks.
+  - `docs/ARCHITECTURE.md` (one page) includes the MCP design and the future-work list.
+  - `start_demo.bat` warms up the embedder and re-ranker and checks offline mode.
+  - The full eval with the judge is rerun (after Ethan approves the calls) and logged as FINAL.
+  - A README quick start works from a fresh clone.
+
+**Not built (future work):** F10 duplicate handling beyond the current policy, a working MCP
+server, RBAC, graph retrieval, SQL or spreadsheet querying (section 3).
 
 ## 7. Milestone checkpoints
 
@@ -353,7 +454,8 @@ Each feature is sized for one session and ends with every check passing and a co
 
 ### Dec 8 readiness checklist
 
-- [ ] F7-F13 done, or the cut ones documented as future work.
+- [ ] F7, F8, F9, F11, F12, F13 and KB enable/disable done; F10 and the rest of the
+      out-of-scope list documented as future work.
 - [ ] Table Challenge results table (baseline against the table-aware method) in the
       slides.
 - [ ] Evaluation numbers with re-ranking and Judge faithfulness logged.
@@ -361,4 +463,5 @@ Each feature is sized for one session and ends with every check passing and a co
 - [ ] Seed data and fallback DB and Chroma snapshot refreshed.
 - [ ] Sponsor walkthrough notes: architecture, decisions, deviations, future work
       (graph retrieval, SQL, RBAC, Azure, production security, MCP).
-- [ ] Ethan has rehearsed the oral Q&A on the four coach-mode pieces.
+- [ ] Ethan has rehearsed the oral Q&A on the former coach-mode pieces (RRF, routing,
+      Table Challenge, strategy recommendation, re-ranking), using `docs/FINAL_PLAN.md`.
