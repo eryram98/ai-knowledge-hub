@@ -74,6 +74,8 @@ Commit, don't push. Show me the summary.
 ## Phase 1: Judge Agent and baseline (F11)
 
 ```
+Read docs/FINAL_PLAN.md first; this is Phase 1.
+
 Read AGENTS.md, SPEC.md, PROGRESS.md. Build F11 per the recorded decision.
 Branch: ethan/f11-judge from up-to-date main.
 
