@@ -66,12 +66,13 @@ handling, scripts and tests.
 - the hybrid merge (RRF) and re-ranking
 - query routing in the Knowledge Agent
 
-**Pause (decided by Ethan, 2026-10-22, because of time):** coach mode is paused for
-query routing (`route()`) and all remaining MVP work (F4-F6) until after the Oct 27
-progress report. Until then Claude builds those pieces like plumbing and lists them in
-PROGRESS.md's AI-written code list. After Oct 27, coach mode resumes for F7-F9 (re-ranking,
-the Table Challenge, the strategy recommendation), and Ethan reviews and may rewrite
-`route()`. `docs/ROUTER_EXPLAINED.md` is his starting point for that.
+**Ended (decided by Ethan, 2026-12-01, because of time):** coach mode is over for the
+rest of the project. Claude builds F7-F13 (re-ranking, the Table Challenge, the strategy
+recommendation and the rest) like plumbing, to the decisions recorded in PROGRESS.md on
+2026-12-01, and lists them in PROGRESS.md's AI-written code list. Ethan still has to explain
+every piece in the oral Q&A: after each one, ask Ethan one likely professor or interviewer
+question about it. `docs/FINAL_PLAN.md` has the phases and what to be able to explain.
+The rules below applied while coach mode was active and are kept for reference.
 
 For a coach-mode piece:
 - Never write the implementation, even if asked casually mid-task. If a request

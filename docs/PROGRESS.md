@@ -6,9 +6,10 @@ it unless you need that detail, and then Grep it.
 
 ## Now
 
-- **Branch:** `docs/fix-progress-conflict`, local-only, from `main` (`66637b1`). Docs only: resolves the conflict markers `73e5c63` left in this file.
-- **Current feature:** none. F0-F6, the demo launcher (PR #10) and delete document (PR #11) are merged to `main`; the Oct 27 progress demo is done.
-- **Next:** (1) F7 re-ranking (coach mode: Ethan writes it, Claude coaches). (2) Fill in the blank MANIFEST URLs. (3) Backup video still not recorded; rehearse `docs/DEMO_SCRIPT.md` (q04 table step) before 2026-12-08.
+- **Branch:** `ethan/final-plan`, local-only, from `main` (`b9dfc4a`). Docs and data only: Phase 0 of `docs/FINAL_PLAN.md`.
+- **Current feature:** Phase 0 re-plan (done, see the archive's 2026-12-01 entry). Coach mode has ended; Claude builds F7-F13 to the 2026-12-01 decisions below.
+- **Next (final demo 2026-12-08):** Phase 1 F11 Judge Agent + BASELINE eval row; Phase 2 F8 Table Challenge + F9 recommendation; Phase 3 F7 re-ranking; Phase 4 F12 usage and cost, KB enable/disable, F13 provenance and freshness; Phase 5 demo hardening. Backup video still not recorded.
+- **Waiting on people:** PMs or sponsor to certify `q01`-`q15` (all `certified: false`); someone to confirm the blank MANIFEST URLs.
 - **Ethan by hand:** your `.env` line 11 points at the deleted `docs/decisions.md`.
 - **Live risks:** Gemini latency varies (1-79 s per `/ask`; warm up first); free-tier quota (each `/ask` is 2 calls); baseline retrieval splits datasheet tables. Final demo 2026-12-08. Old countdown: archive.
 
@@ -25,22 +26,32 @@ it unless you need that detail, and then Grep it.
 | F6 | Demo readiness: seed, eval set and script, demo script, fallbacks | Done (video not recorded) | `ethan/f6-demo` | `3418beb` (PR #9) |
 | - | Demo launcher: `start_demo.bat`, `stop_demo.bat`, added 2026-10-26 | Done | `ethan/demo-launcher` | `153dff4` (PR #10) |
 | - | Delete a document (API + UI), added 2026-10-27 | Done | `ethan/delete-document` | `74198cd` (PR #11) |
-| F7 | Re-ranking (coach) | After Oct 27 | | |
-| F8 | Table Challenge (coach) | After Oct 27 | | |
-| F9 | Strategy recommendation (coach) | After Oct 27 | | |
-| F10 | Duplicate handling | After Oct 27 | | |
-| F11 | Certified questions and Judge Agent | After Oct 27 | | |
-| F12 | Token and cost tracking | After Oct 27 | | |
-| F13 | Provenance and freshness indicator | After Oct 27 | | |
+| - | Phase 0: final re-plan, certified set (15 q), MANIFEST URLs, 2026-12-01 | Done | `ethan/final-plan` | (this commit) |
+| F11 | Certified questions and Judge Agent | Phase 1 | | |
+| F8 | Table Challenge (Claude builds; coach mode ended) | Phase 2 | | |
+| F9 | Strategy recommendation (Claude builds) | Phase 2 | | |
+| F7 | Re-ranking (Claude builds) | Phase 3 | | |
+| F12 | Token and cost visibility, KB enable/disable | Phase 4 | | |
+| F13 | Provenance and one freshness indicator | Phase 4 | | |
+| - | Demo hardening (script, ARCHITECTURE.md with MCP design, warm-up, FINAL eval) | Phase 5 | | |
+| F10 | Duplicate handling beyond the current policy | Out of scope (future work) | | |
 
 Earlier work (tasks 1-3 by Erynn, extraction, chunking, kb_id) and the old task-list mapping: see the archive.
 
 ## Decisions (current, one line each; reasoning and superseded rows in the archive)
 
+- **Coach mode ended (Ethan, 2026-12-01):** Ethan can't write the coach pieces before Dec 8, so Claude builds F7-F13 to the decisions below and lists them as AI-written; Ethan must still explain them (FINAL_PLAN.md). Supersedes the 2026-10-22 pause and the AI split.
+- **Final scope (Ethan, 2026-12-01):** Phase 1 F11; 2 F8 + F9; 3 F7; 4 F12, KB enable/disable, F13; 5 hardening. Future work only: F10 beyond the current policy, a working MCP server (architecture only), RBAC, graph retrieval, SQL/spreadsheet querying.
+- **F8 (Ethan, 2026-12-01):** table-as-unit chunks: pdfplumber tables as Markdown, header row repeated in every chunk when split by rows; non-table text keeps the fixed-size baseline. Rejected: row-level chunks (lose cross-row context), LLM table summaries (ingestion cost and latency; exact values can drift).
+- **F9 (Ethan, 2026-12-01):** rule-based structure analysis per document (pages, table count and share of text in tables, heading density, average line length) → recommended strategy + one-line reason on the Documents page. Rejected: LLM recommendation (cost, non-deterministic).
+- **F7 (Ethan, 2026-12-01):** cross-encoder `cross-encoder/ms-marco-MiniLM-L-6-v2` on CPU; RRF top 20 in, top 10 out; `RERANK_ENABLED` toggle. Rejected: `bge-reranker-base` (about 4x slower on CPU), LLM re-ranking (cost per query).
+- **F11 (Ethan, 2026-12-01):** Judge Agent = one Gemini call per answer scoring Faithfulness and Answer Relevancy 1-5 with a one-line reason, JSON; hit@5 and context recall computed without an LLM. Rejected: RAGAS (heavy, many LLM calls per question).
+- **F12 (Ethan, 2026-12-01):** one SQLite query log row per `/ask` (kb_ids, tokens in/out per call, latency, estimated cost from per-model prices in config); ingestion token cost shown as 0 (local embeddings).
+- **F13 (Ethan, 2026-12-01):** provenance = document, page, KB, source URL from MANIFEST, ingested-at; freshness = age since ingestion, stale past a configurable number of days.
+- **Eval set format (Claude, 2026-12-01):** added `tags` (`table`, `paraphrase`, `two_kb`, `off_topic`) to report groups without hand lists, and `certified` (false until the PMs or sponsor sign off).
+
 - **Delete document (Ethan, 2026-10-27):** hard delete, in order: SQLite rows (the source of truth), Chroma vectors by `document_id`, BM25 invalidate, stored upload file; each cleanup step safe to re-run; 404 unknown, 409 while queued or processing. Rejected: soft delete (a deleted-status filter in every read path adds risk and there's no recovery need yet; revisit with versioning in November) and vectors-first (a crash would leave a document that looks present but returns nothing; SQLite-first leaves only orphaned index entries a re-run can clean).
 - **Demo launcher (2026-10-26):** background processes via `cmd /c` with log redirects; PIDs in `logs/demo.pids` (git-ignored); busy ports are reported, never killed; Streamlit runs `--server.headless true` (the script opens the browser itself).
-- **Coach mode:** paused for `route()` and F4-F6 until after Oct 27; resumes for F7-F9, and Ethan reviews `route()` (Ethan, 2026-10-22).
-- **AI split:** Claude builds the plumbing; Ethan writes the coach pieces (Table Challenge, strategy recommendation, RRF and re-rank, routing).
 - **Stack:** Python 3.11 `.venv`; FastAPI (slim); SQLite, single writer, WAL, no migrations; Chroma per KB; BM25 per KB; bge-small on CPU; Gemini free tier behind a provider interface.
 - **UI:** Streamlit as an HTTP-only client (a deviation from the Phase 1 deck's JavaScript UI; the sponsor approved flexibility). Owner: Ethan, built by Claude.
 - **Cost:** $0 target, about $10 cap for the semester; ask before any run over 20 LLM calls.
@@ -97,10 +108,10 @@ For Erynn:
 4. Review the F5 PR (`ui/`), especially the Documents page. F4 added `name`/`description` to `/kbs` and the `llm_unavailable` code; F5 uses both.
 
 For Ethan:
-5. MCP isn't scheduled. *Rec:* document it as future work for Dec 8 unless the sponsor asks.
-6. Have the PMs confirmed the KB topics? (Only config and corpus change.)
-7. Confirm the AI-written code list; pre-2026-10-20 entries are inferred from commits.
-8. Still open when the feature needs it: Table Challenge approach (F8), re-ranker model (F7), PR review and CI with Erynn, `httpx` vs `httpx2`, retiring the unused stage contracts.
+5. Have the PMs confirmed the KB topics? (Only config and corpus change.)
+6. Confirm the AI-written code list; pre-2026-10-20 entries are inferred from commits.
+7. Still open: PR review and CI with Erynn, `httpx` vs `httpx2`, retiring the unused stage contracts.
+8. Who certifies `q01`-`q15`, and by when? *Rec:* Benson and Nityanand check each against the page listed in the archive's 2026-12-01 entry by Dec 4, before the BASELINE row is quoted as certified.
 
 ## Evaluation numbers
 
@@ -115,6 +126,7 @@ code is never on this list; coach pieces Claude wrote while coach mode was pause
 
 | Date | Files | Tool | Reviewed by | Notes |
 |---|---|---|---|---|
+| 2026-12-01 | `data/eval/eval_set.jsonl` (q09-q15, `tags`, `certified`); `test_eval_set_file_is_valid` in `scripts/tests/test_run_eval.py`; MANIFEST URL check; SPEC re-plan; AGENTS.md coach-mode paragraph (ended); this file | Claude Code | Ethan; PMs or sponsor (questions) | Phase 0 |
 | 2026-10-27 | `DELETE /kbs/{kb_id}/documents/{document_id}` and cleanup in `api_app.py`; `delete_document` in the status repository (Erynn's); `document_busy` in the error model and `api_errors.py`; `ApiClient.delete_document`, `document_busy` text and the Delete section on Documents; `test_api_delete_document.py` and UI test additions | Claude Code | Ethan (to review), Erynn (her repository and error model) | Delete document |
 | 2026-10-26 | `scripts/start_demo.ps1`, `scripts/stop_demo.ps1`, `start_demo.bat`, `stop_demo.bat`; DEMO_SCRIPT "Quick start"; `logs/` in `.gitignore` | Claude Code | Ethan (to review) | Demo launcher |
 | 2026-10-22 | `scripts/` (`demo_common`, `seed_corpus`, `run_eval`, 2 test files); `data/eval/eval_set.jsonl`; `docs/DEMO_SCRIPT.md`; `ApiClient.document_statuses` and its test; `ruff.toml`, `.gitignore`, AGENTS.md and SPEC.md check lines | Claude Code | Ethan (to review) | F6 |

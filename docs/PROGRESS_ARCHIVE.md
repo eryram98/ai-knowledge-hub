@@ -10,6 +10,69 @@ entries go at the top of the "Session log (archived)" section below this line.
 
 New entries go here, newest first. The snapshot below keeps its own older session log.
 
+### 2026-12-01: final re-plan, Phase 0 (branch `ethan/final-plan`, from `main` `b9dfc4a`)
+
+- Plan file: Ethan's plan arrived untracked as `docs/final-demo-plan.md`; the prompt called it
+  `docs/FINAL_PLAN.md`, so it was renamed to that and committed unchanged.
+- Coach mode ended (Ethan, 2026-12-01): Ethan can no longer write the coach pieces before the
+  2026-12-08 demo, so Claude builds F7-F13 to the decisions below. Superseded PROGRESS decisions,
+  as they stood:
+  - "**Coach mode:** paused for `route()` and F4-F6 until after Oct 27; resumes for F7-F9, and
+    Ethan reviews `route()` (Ethan, 2026-10-22)."
+  - "**AI split:** Claude builds the plumbing; Ethan writes the coach pieces (Table Challenge,
+    strategy recommendation, RRF and re-rank, routing)."
+- Full decisions with rejected alternatives (owner Ethan, 2026-12-01):
+  - F8 Table Challenge: table-as-unit chunks. Detect PDF tables with pdfplumber, emit each table
+    as Markdown, and when a table must be split by rows repeat the header row in every chunk;
+    non-table text keeps the fixed-size baseline. Rejected: row-level chunks (each row loses the
+    context of the rows around it); LLM table summaries (ingestion cost and latency, and exact
+    values can drift in a summary).
+  - F9 strategy recommendation: rule-based structure analysis per document (pages, table count
+    and share of text in tables, heading density, average line length) mapped to a recommended
+    strategy with a one-line reason, shown on the Documents page. Rejected: an LLM-based
+    recommendation (costs a call per document, and isn't deterministic).
+  - F7 re-ranking: `cross-encoder/ms-marco-MiniLM-L-6-v2` on CPU; RRF top 20 in, re-ranked top
+    10 out; `RERANK_ENABLED` toggle for before/after. Rejected: `bge-reranker-base` (about 4x
+    slower on CPU); LLM re-ranking (a cost per query).
+  - F11 Judge Agent: one Gemini call per answer scoring Faithfulness (claims supported by the
+    cited chunks) and Answer Relevancy, 1-5 with a one-line reason, JSON output; retrieval
+    metrics (hit@5, context recall against expected sources) computed without an LLM. Rejected:
+    the RAGAS dependency (heavy, many LLM calls per question).
+  - F12 tokens and cost: one query log row per `/ask` in SQLite (kb_ids, tokens in/out per call,
+    latency, estimated cost from per-model prices in config); ingestion token cost is 0 (local
+    embeddings) and shown as such.
+  - F13 provenance and freshness: provenance = document, page, KB, source URL from MANIFEST,
+    ingested-at; freshness = age since ingestion with a stale flag past a configurable number of
+    days.
+- Scope and order: Phase 1 F11; Phase 2 F8 + F9; Phase 3 F7; Phase 4 F12, KB enable/disable,
+  F13; Phase 5 demo hardening. Out of scope, documented as future work: F10 beyond the current
+  policy, a working MCP server (architecture only), RBAC, graph retrieval, SQL/spreadsheet
+  querying. This resolves open questions 5 (MCP: future work, architecture only) and 8 (Table
+  Challenge approach and re-ranker model now decided; PR review/CI with Erynn, `httpx` vs
+  `httpx2` and the unused stage contracts stay open, carried to PROGRESS.md).
+- Certified set: `data/eval/eval_set.jsonl` extended from 8 to 15 questions (q01-q08 kept).
+  Added `tags` (`table`, `paraphrase`, `two_kb`, `off_topic`) so Phase 1-3 can report table
+  questions separately (Claude's call), and `certified: false` on every question. Sources, all
+  read from the corpus files with pypdf on 2026-12-01:
+  - q01 Pico W datasheet p4 (Bluetooth 5.2) and p5 (CYW43439); q02 Pico 2 datasheet p4; q03
+    Pico datasheet p21; q04 Process_UserData p1 (table); q05 UTDBP3096 p5; q06 policiespyramidnew
+    p1; q07 UTDBP3096 p6 + Pico W p5; q08 off-topic.
+  - q09 Pico datasheet p18, Table 4 (DORMANT, 0.8 mA at 25 °C); q10 Pico datasheet Table 2,
+    header p14 and rows p15 (95.5 mA), the split-table case; q11 product guide p7 table (Pico W
+    January 2036, Pico January 2028); q12 Pico W datasheet p11 (antenna cutout 14 x 9 mm);
+    q13 UTDBP3096 p11 (exemptions, ISO, 30 days, President); q14 Process_UserData p1 (HR row);
+    q15 UTDBP3096 p6 (cloud storage, paraphrased without shared keywords).
+  - Rejected while drafting: a VSYS/ambient-temperature question, because the 70 °C line appears
+    in all three Pico datasheets, so `expected_source` would be ambiguous.
+  - `scripts/tests/test_run_eval.py::test_eval_set_file_is_valid` updated: 15 items, ids q01-q15
+    in order, the coverage minimums, exact key set including `tags` and `certified`,
+    `certified` false, known tags only, 29 estimated LLM calls (14 on-topic x 2 + 1 off-topic).
+    Stronger than before: it kept every old assertion except the counts that had to change.
+- MANIFEST: RP2040 datasheet URL filled in (linked as "RP2040 Datasheet" from page 4 of the Pico
+  and Pico W datasheets). Every other blank stays blank; candidates are listed in MANIFEST.md.
+- Checks before the change, on `main` `b9dfc4a`: backend 369 tests OK (3 skipped), UI 47 OK,
+  scripts OK, Ruff clean.
+
 ### 2026-10-27: PROGRESS.md conflict fix (branch `docs/fix-progress-conflict`)
 
 - Merge `73e5c63` left conflict markers in PROGRESS.md. Resolved by keeping both decisions; trimmed to under 150 lines. Moved here, as they stood:
