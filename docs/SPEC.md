@@ -213,7 +213,7 @@ decision in the oral Q&A; `docs/FINAL_PLAN.md` lists, per phase, what Ethan must
 | Agent and LLM | provider interface (Gemini by default), grounded prompt, no-answer path | No | Ethan | F4 |
 | API | FastAPI endpoints for upload, status, inventory and ask | No | Ethan | F1, F4 |
 | UI | Streamlit Documents and Ask pages | No | Ethan (Claude-built) | F5 |
-| Evaluation | certified eval set, routing accuracy, hit@5, context recall, Judge Agent (faithfulness, answer relevancy) | No | Ethan | F6 done; F11 (Phase 1) |
+| Evaluation | certified eval set, routing accuracy, hit@5, context recall, Judge Agent (faithfulness, answer relevancy) | No | Ethan | Done (F6, F11) |
 | Operations | query log, token and cost visibility, KB enable/disable | No | Ethan | F12 (Phase 4) |
 | Provenance and freshness | source URL, ingested-at, age and stale flag on sources and documents | No | Ethan | F13 (Phase 4) |
 
