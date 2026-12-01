@@ -20,6 +20,8 @@ KIND_BUSY = "busy"
 KIND_API = "api"
 
 LLM_UNAVAILABLE_CODE = "llm_unavailable"
+# The /ask source fields POST /evaluate/answer needs.
+JUDGE_SOURCE_FIELDS = ("number", "chunk_id", "cited")
 
 
 class ApiClientError(Exception):
@@ -65,6 +67,17 @@ class ApiClient:
 
     def ask(self, question):
         return self._request("POST", "/ask", ui_config.ASK_TIMEOUT_SECONDS, json={"question": question})
+
+    def evaluate_answer(self, question, answer, sources, expected_answer=None):
+        """Judge one answer (F11). sources: /ask sources; only number, chunk_id and cited are sent.
+
+        Returns {faithfulness, answer_relevancy, unsupported_claims, reason, judge_error, ..., usage}.
+        """
+        body = {"question": question, "answer": answer,
+                "sources": [{key: source[key] for key in JUDGE_SOURCE_FIELDS} for source in sources]}
+        if expected_answer is not None:
+            body["expected_answer"] = expected_answer
+        return self._request("POST", "/evaluate/answer", ui_config.ASK_TIMEOUT_SECONDS, json=body)
 
     def _request(self, method, path, timeout, **kwargs):
         url = self.base_url + path

@@ -14,7 +14,7 @@ from streamlit.testing.v1 import AppTest
 import ui_api_client
 import ui_messages
 from ui_api_client import KIND_BUSY, KIND_CONNECTION, ApiClientError
-from ui_fakes import FakeClient, ask_result, document
+from ui_fakes import FakeClient, ask_result, document, judge_result
 
 UI_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 APP_PATH = os.path.join(UI_DIR, "app.py")
@@ -265,6 +265,52 @@ class AskPageTest(PageTestCase):
         error = ApiClientError(KIND_CONNECTION, "Can't reach the API at http://127.0.0.1:8000.")
         at = self.ask(FakeClient(errors={"ask": error, "list_kbs": error}))
         self.assertIn("uvicorn", "\n".join(e.value for e in at.error))
+
+    def judge_button(self, at):
+        return next(button for button in at.button if button.label == "Judge this answer")
+
+    def judge(self, client):
+        at = self.ask(client)
+        self.assertNotIn("evaluate_answer", [call[0] for call in client.calls])
+        self.judge_button(at).click()
+        at.run()
+        self.assertFalse(at.exception, [getattr(e, "value", e) for e in at.exception])
+        return at
+
+    def test_judge_button_shows_both_scores_and_the_reason(self):
+        client = FakeClient(ask_response=ask_result(), judge_response=judge_result(
+            unsupported_claims=["The board weighs 3 g."]))
+        at = self.judge(client)
+        self.assertIn(("evaluate_answer", "What are the board dimensions of the Pico?",
+                       "The board is 51 × 21 mm [2].", ["c1", "c2"]), client.calls)
+        metrics = {metric.label: metric.value for metric in at.metric}
+        self.assertEqual(metrics["Faithfulness"], "5 / 5")
+        self.assertEqual(metrics["Answer relevancy"], "4 / 5")
+        text = all_text(at)
+        self.assertIn("Every claim is in source [2]", text)
+        self.assertIn("- The board weighs 3 g.", text)
+        self.assertIn("Judge used 900 input and 60 output tokens in 1 call(s).", text)
+        # The answer is still on the page after the rerun the click caused.
+        self.assertIn("The board is 51 × 21 mm [2].", text)
+
+    def test_judge_error_shows_a_warning_without_scores(self):
+        client = FakeClient(ask_response=ask_result(), judge_response=judge_result(
+            faithfulness=None, answer_relevancy=None, reason=None,
+            judge_error="The judge's reply was not usable after 2 attempts: the reply is not JSON"))
+        at = self.judge(client)
+        self.assertIn("couldn't be used", "\n".join(w.value for w in at.warning))
+        self.assertNotIn("Faithfulness", [metric.label for metric in at.metric])
+
+    def test_busy_judge_shows_a_try_again_warning(self):
+        error = ApiClientError(KIND_BUSY, "busy", code="llm_unavailable", retry_after=30)
+        at = self.judge(FakeClient(ask_response=ask_result(), errors={"evaluate_answer": error}))
+        self.assertIn("Try again in about 30 s", "\n".join(w.value for w in at.warning))
+        self.assertIn("The board is 51 × 21 mm [2].", all_text(at))
+
+    def test_off_topic_answer_has_no_judge_button(self):
+        result = ask_result(off_topic=True, no_answer=True, kb_ids=[], sources=[], answer="Not covered.")
+        at = self.ask(FakeClient(ask_response=result), "Who won the 1998 World Cup?")
+        self.assertEqual([], [b.label for b in at.button if b.label == "Judge this answer"])
 
     def test_blank_question_warns_without_calling_the_api(self):
         client = FakeClient()

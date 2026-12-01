@@ -1,11 +1,15 @@
-"""Run the evaluation set through POST /ask and report routing accuracy and hit@5 (F6).
+"""Run the evaluation set through POST /ask and report the metrics of docs/SPEC.md section 5 (F6, F11).
 
-    .venv\\Scripts\\python scripts\\run_eval.py            (API must be running; asks before the LLM calls)
+    .venv\\Scripts\\python scripts\\run_eval.py                   (API must be running; asks before the LLM calls)
+    .venv\\Scripts\\python scripts\\run_eval.py --judge --label BASELINE
 
-Per question it prints the routed KBs against the expected ones, whether the expected source
-document is among the first 5 sources, the latency and the tokens. The run is saved under
-data/eval/runs/ (git-ignored) and one row is added to the Evaluation table in docs/PROGRESS.md.
-Metrics follow docs/SPEC.md section 5.
+Per question it records whether routing was correct, hit@5 (every expected source document among the
+first 5 sources), context recall (the share of expected sources among them), the latency and the tokens.
+With --judge (off by default) each on-topic answer also goes to POST /evaluate/answer, and the Judge
+Agent's Faithfulness and Answer Relevancy (1-5) are recorded; a judge failure is recorded, never fatal.
+
+It prints a summary table, saves the run under data/eval/runs/ (git-ignored) and adds one row to the
+Evaluation table in docs/PROGRESS.md.
 """
 
 import argparse
@@ -26,7 +30,11 @@ HIT_AT = 5
 NO_KB = "none"
 ROUTE_CALLS_PER_QUESTION = 1
 ANSWER_CALLS_PER_ON_TOPIC_QUESTION = 1
+JUDGE_CALLS_PER_ON_TOPIC_QUESTION = 1
+# The judge retries an unusable reply once.
+JUDGE_MAX_CALLS_PER_QUESTION = 2
 TABLE_PLACEHOLDER_PREFIX = "| | | | | | | No runs yet"
+PROGRESS_TABLE_PREFIX = "| Date | Commit | Eval set size"
 
 
 def load_eval_set(path):
@@ -49,10 +57,21 @@ def expected_sources(item):
     return [source] if isinstance(source, str) else list(source)
 
 
-def estimate_llm_calls(items):
-    """Upper bound without retries: one routing call each, plus one answer call per on-topic question."""
-    return sum(ROUTE_CALLS_PER_QUESTION + (ANSWER_CALLS_PER_ON_TOPIC_QUESTION if expected_kbs(i) else 0)
-               for i in items)
+def is_on_topic(item):
+    return bool(expected_kbs(item))
+
+
+def estimate_llm_calls(items, judge=False):
+    """Calls without retries: one routing call each, plus an answer call (and a judge call) per on-topic question."""
+    per_on_topic = ANSWER_CALLS_PER_ON_TOPIC_QUESTION + (JUDGE_CALLS_PER_ON_TOPIC_QUESTION if judge else 0)
+    return sum(ROUTE_CALLS_PER_QUESTION + (per_on_topic if is_on_topic(i) else 0) for i in items)
+
+
+def max_judge_retry_calls(items, judge=False):
+    """Extra calls if every judge reply needed its one retry."""
+    if not judge:
+        return 0
+    return sum(JUDGE_MAX_CALLS_PER_QUESTION - JUDGE_CALLS_PER_ON_TOPIC_QUESTION for i in items if is_on_topic(i))
 
 
 def routing_correct(item, response):
@@ -60,42 +79,84 @@ def routing_correct(item, response):
     return set(response["kb_ids"]) == expected_kbs(item)
 
 
+def top_documents(response, k=HIT_AT):
+    return {source["document"] for source in response["sources"][:k]}
+
+
 def hit_at_k(item, response, k=HIT_AT):
     """None for off-topic questions; else True when every expected source is among the first k sources."""
     wanted = expected_sources(item)
     if not wanted:
         return None
-    found = {source["document"] for source in response["sources"][:k]}
+    found = top_documents(response, k)
     return all(name in found for name in wanted)
 
 
+def context_recall(item, response, k=HIT_AT):
+    """None for off-topic questions; else the share of expected sources among the first k sources' documents."""
+    wanted = expected_sources(item)
+    if not wanted:
+        return None
+    found = top_documents(response, k)
+    return sum(1 for name in wanted if name in found) / len(wanted)
+
+
 def total_tokens(response):
-    usage = response.get("usage") or {}
+    usage = (response or {}).get("usage") or {}
     return (usage.get("input_tokens") or 0) + (usage.get("output_tokens") or 0)
 
 
-def evaluate(client, items, clock=time.monotonic, out=print, now=datetime.now):
-    """Ask every question once. Returns one result dict per question (errors are recorded, not raised)."""
+EMPTY_JUDGE = {"faithfulness": None, "answer_relevancy": None, "unsupported_claims": [], "judge_reason": None,
+               "judge_error": None, "judge_tokens": 0, "judge_latency_seconds": None}
+
+
+def judge_one(client, item, response, clock=time.monotonic):
+    """The judge fields for one answered question. An API error becomes judge_error; it never raises."""
+    started = clock()
+    try:
+        verdict = client.evaluate_answer(item["question"], response["answer"], response["sources"],
+                                         expected_answer=item.get("expected_answer"))
+    except ApiClientError as exc:
+        return dict(EMPTY_JUDGE, judge_error="{0}: {1}".format(exc.code or exc.kind, exc.message),
+                    judge_latency_seconds=clock() - started)
+    return {
+        "faithfulness": verdict.get("faithfulness"),
+        "answer_relevancy": verdict.get("answer_relevancy"),
+        "unsupported_claims": verdict.get("unsupported_claims") or [],
+        "judge_reason": verdict.get("reason"),
+        "judge_error": verdict.get("judge_error"),
+        "judge_tokens": total_tokens(verdict),
+        "judge_latency_seconds": clock() - started,
+    }
+
+
+def evaluate(client, items, clock=time.monotonic, out=print, now=datetime.now, judge=False):
+    """Ask every question once (and judge each on-topic answer if judge). Errors are recorded, not raised."""
     results = []
     for item in items:
         started = clock()
         result = {"id": item["id"], "question": item["question"], "expected_kb": item["expected_kb"],
-                  "expected_source": item.get("expected_source"), "error": None,
+                  "expected_source": item.get("expected_source"), "tags": item.get("tags", []), "error": None,
                   "asked_at": now().strftime("%H:%M:%S")}
+        result.update(EMPTY_JUDGE)
         try:
             response = client.ask(item["question"])
         except ApiClientError as exc:
+            missed = None if not expected_sources(item) else False
             result.update(error="{0}: {1}".format(exc.code or exc.kind, exc.message), routed_kb=None,
-                          routing_correct=False, hit=None if not expected_sources(item) else False, tokens=0,
-                          latency_seconds=clock() - started, routing_fallback=False, no_answer=None, answer=None,
-                          source_documents=[], models=[])
+                          routing_correct=False, hit=missed, context_recall=None if missed is None else 0.0,
+                          tokens=0, latency_seconds=clock() - started, routing_fallback=False, no_answer=None,
+                          answer=None, source_documents=[], models=[])
         else:
             result.update(
                 routed_kb=response["kb_ids"], routing_correct=routing_correct(item, response),
-                hit=hit_at_k(item, response), tokens=total_tokens(response), latency_seconds=clock() - started,
+                hit=hit_at_k(item, response), context_recall=context_recall(item, response),
+                tokens=total_tokens(response), latency_seconds=clock() - started,
                 routing_fallback=response["routing_fallback"], no_answer=response["no_answer"],
                 answer=response["answer"], source_documents=[s["document"] for s in response["sources"][:HIT_AT]],
                 models=sorted({c["model"] for c in (response.get("usage") or {}).get("calls", [])}))
+            if judge and is_on_topic(item):
+                result.update(judge_one(client, item, response, clock=clock))
         results.append(result)
         out(format_row(result))
     return results
@@ -104,47 +165,134 @@ def evaluate(client, items, clock=time.monotonic, out=print, now=datetime.now):
 def format_row(result):
     routed = "error" if result["routed_kb"] is None else ("+".join(result["routed_kb"]) or "none")
     hit = {None: "n/a", True: "hit", False: "MISS"}[result["hit"]]
-    return "{0} {8}  route {1:<4} ({2:<28}) hit@{3} {4:<4} {5:>5.1f} s {6:>6} tok{7}".format(
+    recall = "  -" if result["context_recall"] is None else "{0:.1f}".format(result["context_recall"])
+    if result["judge_error"]:
+        judged = "  judge ERROR " + result["judge_error"]
+    elif result["faithfulness"] is not None:
+        judged = "  faith {0} rel {1}".format(result["faithfulness"], result["answer_relevancy"])
+    else:
+        judged = ""
+    return "{0} {8}  route {1:<4} ({2:<28}) hit@{3} {4:<4} recall {9} {5:>5.1f} s {6:>6} tok{10}{7}".format(
         result["id"], "ok" if result["routing_correct"] else "WRONG", routed, HIT_AT, hit,
         result["latency_seconds"], result["tokens"], "  ERROR " + result["error"] if result["error"] else "",
-        result["asked_at"])
+        result["asked_at"], recall, judged)
 
 
-def summarize(results):
+def _mean(values):
+    values = [value for value in values if value is not None]
+    return (sum(values) / len(values)) if values else None
+
+
+def _group(results):
+    """{hits, on_topic, hit_at_5, context_recall} for a set of results."""
     on_topic = [r for r in results if r["hit"] is not None]
+    hits = sum(1 for r in on_topic if r["hit"])
+    return {"on_topic": len(on_topic), "hits": hits,
+            "hit_at_5": (hits / len(on_topic)) if on_topic else None,
+            "context_recall": _mean(r["context_recall"] for r in on_topic)}
+
+
+def summarize(results, judge=False):
     latencies = [r["latency_seconds"] for r in results]
-    return {
+    summary = {
         "questions": len(results),
         "routing_correct": sum(r["routing_correct"] for r in results),
         "routing_accuracy": sum(r["routing_correct"] for r in results) / len(results),
-        "on_topic": len(on_topic),
-        "hits": sum(1 for r in on_topic if r["hit"]),
-        "hit_at_5": (sum(1 for r in on_topic if r["hit"]) / len(on_topic)) if on_topic else None,
-        "total_tokens": sum(r["tokens"] for r in results),
+        "total_tokens": sum(r["tokens"] + r["judge_tokens"] for r in results),
+        "judge_tokens": sum(r["judge_tokens"] for r in results),
         "median_latency_seconds": statistics.median(latencies),
         "max_latency_seconds": max(latencies),
         "errors": sum(1 for r in results if r["error"]),
         "first_asked_at": results[0]["asked_at"],
         "last_asked_at": results[-1]["asked_at"],
+        "judged": judge,
     }
+    summary.update(_group(results))
+    tags = sorted({tag for r in results for tag in r.get("tags", [])})
+    summary["by_tag"] = {tag: _group([r for r in results if tag in r.get("tags", [])]) for tag in tags}
+    if judge:
+        scored = [r for r in results if r["faithfulness"] is not None]
+        summary.update(
+            judged_questions=len(scored),
+            judge_errors=sum(1 for r in results if r["judge_error"]),
+            faithfulness=_mean(r["faithfulness"] for r in scored),
+            answer_relevancy=_mean(r["answer_relevancy"] for r in scored),
+        )
+    return summary
 
 
-def progress_row(summary, run_date, commit):
-    hit = "n/a" if summary["hit_at_5"] is None else "{0:.0%} ({1}/{2})".format(
-        summary["hit_at_5"], summary["hits"], summary["on_topic"])
-    notes = "{0} tokens; latency median {1:.1f} s, max {2:.1f} s; asked {4}-{5} local{3}".format(
-        summary["total_tokens"], summary["median_latency_seconds"], summary["max_latency_seconds"],
-        "; {0} question(s) errored".format(summary["errors"]) if summary["errors"] else "",
-        summary["first_asked_at"], summary["last_asked_at"])
-    return "| {0} | {1} | {2} | {3:.0%} ({4}/{5}) | {6} | not run | {7} |".format(
-        run_date, commit, summary["questions"], summary["routing_accuracy"], summary["routing_correct"],
-        summary["questions"], hit, notes)
+def _share(value, numerator=None, denominator=None):
+    if value is None:
+        return "n/a"
+    if numerator is None:
+        return "{0:.2f}".format(value)
+    return "{0:.0%} ({1}/{2})".format(value, numerator, denominator)
+
+
+def summary_table(summary):
+    """The run's numbers as aligned text lines: overall, per tag, and the judge's averages."""
+    rows = [("Metric", "Value"),
+            ("Routing accuracy", _share(summary["routing_accuracy"], summary["routing_correct"],
+                                        summary["questions"])),
+            ("Hit@{0}".format(HIT_AT), _share(summary["hit_at_5"], summary["hits"], summary["on_topic"])),
+            ("Context recall", _share(summary["context_recall"]))]
+    for tag, group in summary["by_tag"].items():
+        if group["on_topic"]:
+            rows.append(("  {0}: hit@{1} / recall".format(tag, HIT_AT), "{0} / {1}".format(
+                _share(group["hit_at_5"], group["hits"], group["on_topic"]), _share(group["context_recall"]))))
+    if summary.get("judged"):
+        rows.append(("Faithfulness (1-5)", _score_label(summary["faithfulness"], summary)))
+        rows.append(("Answer relevancy (1-5)", _score_label(summary["answer_relevancy"], summary)))
+        rows.append(("Judge errors", str(summary["judge_errors"])))
+    rows.append(("Tokens (judge)", "{0} ({1})".format(summary["total_tokens"], summary["judge_tokens"])))
+    rows.append(("Latency median / max", "{0:.1f} s / {1:.1f} s".format(
+        summary["median_latency_seconds"], summary["max_latency_seconds"])))
+    rows.append(("Errors", str(summary["errors"])))
+    width = max(len(name) for name, _value in rows)
+    return ["{0:<{1}}  {2}".format(name, width, value) for name, value in rows]
+
+
+def _score_label(value, summary):
+    if value is None:
+        return "n/a"
+    return "{0:.2f} (n={1})".format(value, summary["judged_questions"])
+
+
+def progress_row(summary, run_date, commit, label=None):
+    hit = "n/a" if summary["hit_at_5"] is None else _share(summary["hit_at_5"], summary["hits"],
+                                                           summary["on_topic"])
+    recall = _share(summary["context_recall"])
+    if summary.get("judged"):
+        faithfulness = _score_label(summary["faithfulness"], summary)
+        relevancy = _score_label(summary["answer_relevancy"], summary)
+    else:
+        faithfulness = relevancy = "not run"
+    notes = []
+    if label:
+        notes.append("**{0}**".format(label))
+    table = summary["by_tag"].get("table")
+    if table and table["on_topic"]:
+        notes.append("table questions hit@{0} {1}".format(HIT_AT, _share(table["hit_at_5"], table["hits"],
+                                                                         table["on_topic"])))
+    notes.append("{0} tokens{1}; latency median {2:.1f} s, max {3:.1f} s; asked {4}-{5} local".format(
+        summary["total_tokens"],
+        " ({0} judge)".format(summary["judge_tokens"]) if summary.get("judged") else "",
+        summary["median_latency_seconds"], summary["max_latency_seconds"],
+        summary["first_asked_at"], summary["last_asked_at"]))
+    if summary["errors"]:
+        notes.append("{0} question(s) errored".format(summary["errors"]))
+    if summary.get("judged") and summary["judge_errors"]:
+        notes.append("{0} judge error(s)".format(summary["judge_errors"]))
+    return "| {0} | {1} | {2} | {3} | {4} | {5} | {6} | {7} | {8} |".format(
+        run_date, commit, summary["questions"],
+        _share(summary["routing_accuracy"], summary["routing_correct"], summary["questions"]),
+        hit, recall, faithfulness, relevancy, "; ".join(notes))
 
 
 def add_progress_row(progress_text, row):
     """Insert row under the Evaluation numbers table header (newest first), dropping the 'No runs yet' line."""
     lines = progress_text.split("\n")
-    header = next(i for i, line in enumerate(lines) if line.startswith("| Date | Commit | Eval set size"))
+    header = next(i for i, line in enumerate(lines) if line.startswith(PROGRESS_TABLE_PREFIX))
     lines = [line for line in lines if not line.startswith(TABLE_PLACEHOLDER_PREFIX)]
     lines.insert(header + 2, row)
     return "\n".join(lines)
@@ -162,17 +310,21 @@ def git_commit_label(repo_root=demo_common.REPO_ROOT):
     return head + ("-dirty" if dirty else "")
 
 
-def save_run(results, summary, commit, runs_dir=demo_common.EVAL_RUNS_DIR):
+def save_run(results, summary, commit, runs_dir=demo_common.EVAL_RUNS_DIR, label=None):
     os.makedirs(runs_dir, exist_ok=True)
     path = os.path.join(runs_dir, "eval_{0}.json".format(datetime.now().strftime("%Y%m%d_%H%M%S")))
     with open(path, "w", encoding="utf-8") as handle:
-        json.dump({"commit": commit, "summary": summary, "results": results}, handle, indent=2, ensure_ascii=False)
+        json.dump({"commit": commit, "label": label, "summary": summary, "results": results}, handle, indent=2,
+                  ensure_ascii=False)
     return path
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--yes", action="store_true", help="don't ask before making the LLM calls")
+    parser.add_argument("--judge", action="store_true",
+                        help="also score each on-topic answer with the Judge Agent (one more LLM call each)")
+    parser.add_argument("--label", help="a name for the run in the PROGRESS row, for example BASELINE")
     parser.add_argument("--api-url", default=demo_common.DEFAULT_API_URL)
     parser.add_argument("--eval-set", default=demo_common.EVAL_SET_PATH)
     parser.add_argument("--no-progress", action="store_true", help="don't add a row to docs/PROGRESS.md")
@@ -185,30 +337,28 @@ def main(argv=None):
     except ApiClientError as exc:
         print("The API at {0} didn't answer: {1}".format(args.api_url, exc.message))
         return 1
-    calls = estimate_llm_calls(items)
-    print("{0} questions through POST /ask: about {1} LLM calls (more if the provider retries).".format(
-        len(items), calls))
+    calls = estimate_llm_calls(items, judge=args.judge)
+    retries = max_judge_retry_calls(items, judge=args.judge)
+    print("{0} questions through POST /ask{1}: {2} LLM calls planned{3} (more if the provider retries).".format(
+        len(items), " and POST /evaluate/answer" if args.judge else "", calls,
+        ", up to {0} if every judge reply needs its retry".format(calls + retries) if retries else ""))
     if not demo_common.confirm("Run?", args.yes):
         print("Cancelled; no LLM calls were made.")
         return 1
 
-    results = evaluate(client, items)
-    summary = summarize(results)
+    results = evaluate(client, items, judge=args.judge)
+    summary = summarize(results, judge=args.judge)
     commit = git_commit_label()
     print("")
-    print("Routing accuracy: {0:.0%} ({1}/{2})".format(
-        summary["routing_accuracy"], summary["routing_correct"], summary["questions"]))
-    if summary["hit_at_5"] is not None:
-        print("Hit@{0}: {1:.0%} ({2}/{3} on-topic questions)".format(
-            HIT_AT, summary["hit_at_5"], summary["hits"], summary["on_topic"]))
-    print("Total tokens: {0}; latency median {1:.1f} s, max {2:.1f} s".format(
-        summary["total_tokens"], summary["median_latency_seconds"], summary["max_latency_seconds"]))
-    print("Saved " + save_run(results, summary, commit, demo_common.EVAL_RUNS_DIR))
+    for line in summary_table(summary):
+        print(line)
+    print("Saved " + save_run(results, summary, commit, demo_common.EVAL_RUNS_DIR, label=args.label))
     if not args.no_progress:
         with open(demo_common.PROGRESS_PATH, encoding="utf-8", newline="") as handle:
             text = handle.read()
         newline = "\r\n" if "\r\n" in text else "\n"
-        updated = add_progress_row(text.replace("\r\n", "\n"), progress_row(summary, date.today().isoformat(), commit))
+        row = progress_row(summary, date.today().isoformat(), commit, label=args.label)
+        updated = add_progress_row(text.replace("\r\n", "\n"), row)
         with open(demo_common.PROGRESS_PATH, "w", encoding="utf-8", newline="") as handle:
             handle.write(updated.replace("\n", newline))
         print("Added a row to docs/PROGRESS.md")

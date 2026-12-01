@@ -50,14 +50,28 @@ def ask_result(**overrides):
     return result
 
 
+def judge_result(**overrides):
+    result = {
+        "faithfulness": 5, "answer_relevancy": 4, "unsupported_claims": [],
+        "reason": "Every claim is in source [2]; it answers the size but not the weight.",
+        "judge_error": None, "attempts": 1, "judged_chunk_ids": ["c2"], "missing_chunk_ids": [],
+        "usage": {"input_tokens": 900, "output_tokens": 60, "calls": [
+            {"step": "judge", "model": "gemini-3.5-flash-lite", "input_tokens": 900, "output_tokens": 60}]},
+    }
+    result.update(overrides)
+    return result
+
+
 class FakeClient:
     """Answers like ApiClient. errors maps a method name to the ApiClientError it raises."""
 
-    def __init__(self, kbs=None, documents=None, upload_response=None, ask_response=None, errors=None):
+    def __init__(self, kbs=None, documents=None, upload_response=None, ask_response=None, errors=None,
+                 judge_response=None):
         self.kbs = KBS if kbs is None else kbs
         self.documents = [] if documents is None else documents
         self.upload_response = upload_response
         self.ask_response = ask_response
+        self.judge_response = judge_response
         self.errors = errors or {}
         self.calls = []
 
@@ -86,3 +100,7 @@ class FakeClient:
     def ask(self, question):
         self._call("ask", question)
         return self.ask_response
+
+    def evaluate_answer(self, question, answer, sources, expected_answer=None):
+        self._call("evaluate_answer", question, answer, [source["chunk_id"] for source in sources])
+        return self.judge_response

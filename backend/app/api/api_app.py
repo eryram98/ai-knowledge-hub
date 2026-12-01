@@ -16,6 +16,9 @@ and the merged list.
 POST /ask (F4) routes the question (agent_router.route), retrieves from the
 routed KBs, merges with RRF and answers from the merged chunks with the LLM
 (Gemini by default, created lazily so the app starts without a key).
+
+POST /evaluate/answer (F11) scores one answer with the Judge Agent against the
+full text of the chunks it cites.
 """
 
 import logging
@@ -42,6 +45,7 @@ from api.api_uploads import (
     save_upload,
     upload_path,
 )
+from evaluation.evaluation_judge import chunks_to_judge, judge_answer
 from indexing.indexing_embedder import BgeSmallEmbedder
 from indexing.indexing_keyword_index import BM25KeywordIndex
 from indexing.indexing_service import DocumentIndexer
@@ -98,6 +102,8 @@ MAX_SEARCH_TOP_N = 100
 ASK_TOP_N = retrieval_merge.DEFAULT_TOP_N
 # A route() result may name at most this many KBs (its contract).
 MAX_ROUTED_KBS = 2
+# POST /evaluate/answer: an answer from /ask is a few sentences; this only stops runaway bodies.
+MAX_JUDGED_ANSWER_CHARS = 20000
 
 
 class SearchRequest(BaseModel):
@@ -110,6 +116,20 @@ class SearchRequest(BaseModel):
 
 class AskRequest(BaseModel):
     question: str = Field(..., max_length=2000)
+
+
+class JudgeSource(BaseModel):
+    number: int = Field(..., ge=1, description="The answer's [n] for this chunk")
+    chunk_id: str = Field(..., max_length=200)
+    cited: bool = True
+
+
+class EvaluateAnswerRequest(BaseModel):
+    question: str = Field(..., max_length=2000)
+    answer: str = Field(..., max_length=MAX_JUDGED_ANSWER_CHARS)
+    sources: List[JudgeSource] = Field(default_factory=list, max_length=MAX_SEARCH_TOP_N)
+    expected_answer: Optional[str] = Field(None, max_length=MAX_JUDGED_ANSWER_CHARS,
+                                           description="A reference answer (the eval set's); relevancy only")
 
 
 def create_app(config=None, status_repository=None, artifact_repository=None, upload_dir=None,
@@ -451,6 +471,48 @@ def create_app(config=None, status_repository=None, artifact_repository=None, up
             "routing_fallback": fallback,
             "usage": recorder.usage(),
         }
+
+    @app.post("/evaluate/answer")
+    def evaluate_answer(request: EvaluateAnswerRequest):
+        """Judge one answer (F11): Faithfulness and Answer Relevancy, 1-5, with a one-line reason.
+
+        sources are the /ask sources (number, chunk_id, cited). The answer is
+        judged against the full text of the cited chunks, or of every given
+        chunk if none is cited; chunk IDs that no longer exist (a deleted
+        document) are listed in missing_chunk_ids. An unusable judge reply,
+        even after one retry, is a 200 with judge_error set and null scores.
+        503 llm_unavailable when the LLM stays rate-limited.
+        """
+        question, answer = request.question.strip(), request.answer.strip()
+        for field, value in (("question", question), ("answer", answer)):
+            if not value:
+                raise ApiError(build_ingestion_error(ERROR_VALIDATION_FAILED,
+                                                     details="{0} must not be blank".format(field), field=field))
+        selected = chunks_to_judge([source.model_dump() for source in request.sources])
+        found = artifact_repository.get_chunk_hits([source["chunk_id"] for source in selected])
+        chunks, missing = [], []
+        for source in selected:
+            hit = found.get(source["chunk_id"])
+            if hit is None:
+                missing.append(source["chunk_id"])
+                continue
+            chunks.append({"number": source["number"], "chunk_id": source["chunk_id"], "text": hit["text"],
+                           "document": hit.get("original_filename"), "page_start": hit.get("page_start"),
+                           "page_end": hit.get("page_end")})
+        recorder = UsageRecorder(llm)
+        recorder.step = "judge"
+        try:
+            verdict = judge_answer(question, answer, chunks, recorder, expected_answer=request.expected_answer,
+                                   thinking=agent_config.judge_thinking)
+        except LlmUnavailableError as exc:
+            LOGGER.warning("LLM unavailable during /evaluate/answer: %s", exc)
+            raise ApiError(build_ingestion_error(ERROR_LLM_UNAVAILABLE, details=str(exc)),
+                           headers={"Retry-After": str(LLM_RETRY_AFTER_SECONDS)})
+        except LlmError as exc:
+            LOGGER.error("LLM call failed during /evaluate/answer: %s", exc)
+            raise ApiError(build_ingestion_error(ERROR_INTERNAL_FAILURE, details="The language model call failed"))
+        return dict(verdict, judged_chunk_ids=[chunk["chunk_id"] for chunk in chunks],
+                    missing_chunk_ids=missing, usage=recorder.usage())
 
     return app
 

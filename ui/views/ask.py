@@ -1,4 +1,8 @@
-"""Ask page: a question goes to POST /ask; shows the answer, routing, sources, latency and token usage."""
+"""Ask page: a question goes to POST /ask; shows the answer, routing, sources, latency and token usage.
+
+"Judge this answer" (F11) sends the answer and its sources to POST /evaluate/answer and shows the Judge
+Agent's Faithfulness and Answer Relevancy scores with its reason.
+"""
 
 import time
 
@@ -9,6 +13,7 @@ import ui_messages
 from ui_api_client import ApiClientError
 
 OUTCOME_KEY = "ask_outcome"
+JUDGE_BUTTON_KEY = "ask_judge"
 MAX_QUESTION_CHARS = 2000
 
 
@@ -48,13 +53,54 @@ def badges(result):
     return found
 
 
-def show_result(result, latency_seconds, kb_names):
+def show_judge(verdict):
+    """The Judge Agent's scores and reason, or why there are none."""
+    if "error" in verdict:
+        level, text = verdict["error"]
+        (st.warning if level == ui_messages.LEVEL_WARNING else st.error)(text)
+        return
+    if verdict["judge_error"]:
+        st.warning("The judge's reply couldn't be used, so there are no scores. Try again. ("
+                   + escape_markdown(verdict["judge_error"]) + ")")
+        return
+    columns = st.columns(2)
+    columns[0].metric("Faithfulness", "{0} / 5".format(verdict["faithfulness"]),
+                      help="Are the answer's claims supported by the chunks it cites?")
+    columns[1].metric("Answer relevancy", "{0} / 5".format(verdict["answer_relevancy"]),
+                      help="Does the answer address the question?")
+    st.caption("Judge's reason: " + escape_markdown(verdict["reason"]))
+    if verdict["unsupported_claims"]:
+        claims = "\n".join("- " + escape_markdown(claim) for claim in verdict["unsupported_claims"])
+        st.markdown("Claims the sources don't support:\n" + claims)
+    usage = verdict.get("usage") or {}
+    st.caption("Judge used {0:,} input and {1:,} output tokens in {2} call(s).".format(
+        usage.get("input_tokens", 0), usage.get("output_tokens", 0), len(usage.get("calls", []))))
+
+
+def judge_section(outcome, client):
+    """A "Judge this answer" button under an on-topic answer; the verdict stays until the next question."""
+    result = outcome["result"]
+    if result["off_topic"]:
+        return
+    if st.button("Judge this answer", key=JUDGE_BUTTON_KEY, icon=":material/gavel:"):
+        with st.spinner("The Judge Agent is scoring the answer..."):
+            try:
+                outcome["judge"] = client.evaluate_answer(outcome["question"], result["answer"], result["sources"])
+            except ApiClientError as exc:
+                outcome["judge"] = {"error": ui_messages.client_error_text(exc)}
+    if "judge" in outcome:
+        show_judge(outcome["judge"])
+
+
+def show_result(result, latency_seconds, kb_names, outcome=None, client=None):
     routed = ", ".join(kb_names.get(kb_id, kb_id) for kb_id in result["kb_ids"]) or "no knowledge base"
     st.markdown(" ".join([":blue-badge[:material/route: Routed to {0}]".format(routed)] + badges(result)))
     st.caption("Why: " + escape_markdown(result["route_reason"]))
 
     st.subheader("Answer")
     st.markdown(escape_markdown(result["answer"]))
+    if outcome is not None:
+        judge_section(outcome, client)
 
     usage = result["usage"]
     columns = st.columns(4)
@@ -118,4 +164,4 @@ else:
         level, text = outcome["error"]
         (st.warning if level == ui_messages.LEVEL_WARNING else st.error)(text)
     else:
-        show_result(outcome["result"], outcome["latency"], kb_names)
+        show_result(outcome["result"], outcome["latency"], kb_names, outcome=outcome, client=client)
