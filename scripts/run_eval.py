@@ -138,15 +138,28 @@ def rerank_fields(response):
 
 
 EMPTY_JUDGE = {"faithfulness": None, "answer_relevancy": None, "unsupported_claims": [], "judge_reason": None,
-               "judge_error": None, "judge_tokens": 0, "judge_latency_seconds": None}
+               "judge_error": None, "judge_tokens": 0, "judge_latency_seconds": None, "judge_calls": []}
+
+
+def usage_calls(body):
+    """The LLM calls [{step, model, input_tokens, output_tokens}] of an /ask or judge response ([] without usage).
+
+    Kept per question in the run file, so the API can estimate the run's cost per question (F12).
+    """
+    calls = ((body or {}).get("usage") or {}).get("calls")
+    return [dict(call) for call in calls] if isinstance(calls, list) else []
 
 
 def judge_one(client, item, response, clock=time.monotonic):
-    """The judge fields for one answered question. An API error becomes judge_error; it never raises."""
+    """The judge fields for one answered question. An API error becomes judge_error; it never raises.
+
+    The /ask's query_id goes along, so the API logs the judge's tokens on that question's query log row (F12).
+    """
     started = clock()
     try:
         verdict = client.evaluate_answer(item["question"], response["answer"], response["sources"],
-                                         expected_answer=item.get("expected_answer"))
+                                         expected_answer=item.get("expected_answer"),
+                                         query_id=response.get("query_id"))
     except ApiClientError as exc:
         return dict(EMPTY_JUDGE, judge_error="{0}: {1}".format(exc.code or exc.kind, exc.message),
                     judge_latency_seconds=clock() - started)
@@ -158,6 +171,7 @@ def judge_one(client, item, response, clock=time.monotonic):
         "judge_error": verdict.get("judge_error"),
         "judge_tokens": total_tokens(verdict),
         "judge_latency_seconds": clock() - started,
+        "judge_calls": usage_calls(verdict),
     }
 
 
@@ -197,6 +211,7 @@ def evaluate(client, items, clock=time.monotonic, out=print, now=datetime.now, j
             result.update(rerank_fields(response))
             if judge and is_on_topic(item):
                 result.update(judge_one(client, item, response, clock=clock))
+        result["calls"] = (usage_calls(response) if result["error"] is None else []) + result.pop("judge_calls")
         result["passed"] = passed(result, judge)
         results.append(result)
         out(format_row(result))

@@ -260,6 +260,26 @@ class SQLiteArtifactRepository(object):
         finally:
             connection.close()
 
+    def count_success_by_kb(self):
+        """Return {kb_id: {documents, chunks, table_chunks}} over documents in success (F12 ingestion figures).
+
+        A KB with no document in success has no entry.
+        """
+        connection = self._connect()
+        try:
+            rows = connection.execute(
+                "SELECT d.kb_id, COUNT(DISTINCT d.document_id) AS documents, COUNT(c.chunk_id) AS chunks, "
+                "COALESCE(SUM(c.chunk_type = 'table'), 0) AS table_chunks "
+                "FROM ingestion_documents AS d "
+                "LEFT JOIN document_chunks AS c ON c.document_id = d.document_id "
+                "WHERE d.ingestion_status = ? GROUP BY d.kb_id",
+                (INGESTION_STATUS_SUCCESS,),
+            ).fetchall()
+            return {row["kb_id"]: {"documents": row["documents"], "chunks": row["chunks"],
+                                   "table_chunks": row["table_chunks"]} for row in rows}
+        finally:
+            connection.close()
+
     def count_chunks(self, document_id=None, kb_id=None, chunker=None):
         conditions = []
         params = []

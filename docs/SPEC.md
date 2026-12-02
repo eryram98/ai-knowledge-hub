@@ -73,6 +73,7 @@ is added.
 | F5 | `streamlit==1.65.0` (needs 1.37 or later for `st.fragment(run_every=...)`; 1.66.x was less than two weeks old on 2026-10-22). Adds about 255 MB to the venv. |
 | F8 | `pdfplumber==0.11.10` (approved by Ethan; 0.11.11 was under two weeks old on 2026-12-01). Pulls in `pdfminer.six` and `pypdfium2`. |
 | F7 | none: the cross-encoder runs through the existing `sentence-transformers` |
+| F12, F13 | none |
 
 **How to run** (Windows PowerShell, repo root):
 
@@ -126,8 +127,27 @@ sentence-transformers) scores each (question, chunk) pair, and `/ask` sends the 
 `$env:RUN_MODEL_TESTS='1'` then `.venv\Scripts\python -m unittest discover -s backend\tests -p test_retrieval_reranker_model.py`.
 Numbers: `docs/TABLE_CHALLENGE.md`, "Re-ranking (F7)".
 
-**UI (F5).** The Streamlit command above opens `http://localhost:8501` with two pages,
-Documents and Ask. It reads `API_BASE_URL` from `.env` (default `http://127.0.0.1:8000`) and
+**Operations (F12, F13).** Every `/ask` writes one row to the `query_log` table (same SQLite file; created if missing,
+so the dev DB needs no reseed): time, question, routed `kb_ids`, outcome, tokens in and out per LLM call (route,
+answer, and judge when `POST /evaluate/answer` names the `/ask`'s `query_id`), re-rank latency, total latency and the
+estimated cost. Cost = input tokens x input price + output tokens x output price (thinking tokens are output tokens),
+from `config/model_prices.json` (`MODEL_PRICES_PATH` overrides it). **Prices (USD per 1M tokens, paid tier, Standard),
+from https://aistudio.google.com/docs/pricing (ai.google.dev/gemini-api/docs/pricing redirects there), checked
+2026-12-01:** `gemini-3.5-flash-lite` $0.30 in / $2.50 out; `gemini-3.8-flash` and `gemini-3.6-flash` $0.75 / $3.75
+through 2026-12-31 ($1.50 / $7.50 from 2027-01-01). The free tier this project uses is billed $0, so every cost shown is
+what the same calls would cost on the paid tier. A model without a price gets a null cost and is listed. Ingestion makes
+no LLM calls (local bge-small embeddings and the local cross-encoder), so it shows 0 model tokens and $0. The
+`kb_settings` table stores the KB enable/disable flag (no row = enabled). A disabled KB keeps its documents and still
+takes uploads, but `/ask` offers only enabled KBs to the router (few-shot examples naming a disabled KB drop out, as for
+an unconfigured KB) and `/search` skips it; with every KB disabled, `/ask` returns the no-answer sentence without an LLM
+call. A routing fallback searches every enabled KB, however many (more than 2 is accepted for a fallback only).
+Provenance: each `/ask` source and document carries `source_url` (from `data/corpus/MANIFEST.md`, matched by KB and
+file name, null when blank or not listed; re-read when the file changes), `ingested_at` (when processing reached
+`success`), `age_days` and `stale` (age past `FRESHNESS_STALE_DAYS`, default 180). Freshness is age since ingestion,
+not the document's publication date, and reseeding resets it.
+
+**UI (F5).** The Streamlit command above opens `http://localhost:8501` with three pages,
+Documents, Ask and Operations (F12). It reads `API_BASE_URL` from `.env` (default `http://127.0.0.1:8000`) and
 talks to the API over HTTP only; nothing under `ui/` imports a backend module (a test checks
 this). Usage statistics are off in `.streamlit/config.toml`, which Streamlit reads when started
 from the repo root. The status table refreshes every 2 s while a document of the selected KB is
@@ -160,10 +180,12 @@ and `batch_limit_exceeded` → 400; `not_found` → 404; `file_too_large` → 41
 | `GET /documents?kb_id=` | `{documents: [...]}`, newest first, without history |
 | `GET /documents/status?document_id=a&document_id=b` | Batch status: counts, progress, `missing_document_ids` |
 | `GET /documents/{id}` | Status, timestamps, `failure_code`, `failure_reason` and history. F8/F9 (also on every `GET /documents` entry): `chunking_strategy` (applied), `recommended_strategy`, `recommendation_reason`, `structure` `{page_count, table_count, table_char_share, heading_density, avg_line_length}`, `chunk_count`, `table_chunk_count`; all null until the document is processed |
-| `GET /kbs` | `{kbs: [{kb_id, name, description, counts: {queued, processing, success, failed}, total}]}` in config order. `name` and `description` come from `config/kb_descriptions.json` (F4). |
-| `POST /search` (JSON: `query`, optional `kb_ids` (default: every configured KB), `top_k` 1-100 (default `RETRIEVAL_TOP_K`, 20), `top_n` 1-100 (default 10), `chunker` (default null = each document's own chunks, whatever strategy processed it; a name searches only that chunker), `rerank` (default `RERANK_ENABLED`)) | Debug retrieval evidence, no LLM (F3): `{query, kb_ids, chunker, top_k, top_n, results: {kb_id: {vector: [...], keyword: [...]}}, merged, merge_error}`. A hit is `{chunk_id, rank, score, source, text, document_id, original_filename, page_start, page_end, kb_id, chunk_type}`, from `success` documents only. `merged` is `merge_ranked_lists` over every KB's two lists. If the merge raises, `merged` is null and `merge_error` holds the canonical error (`not_implemented` until RRF exists), still with 200 and the raw lists. F7: when re-ranking, `merged` holds max(`top_n`, `RERANK_CANDIDATES`) hits in RRF order, and `reranked` the best `top_n` by cross-encoder score, each hit with `rrf_rank`, `rerank_score` and `rerank_rank` (null when re-ranking is off or failed); `rerank` = `{enabled, applied, model, candidates, top_n, latency_ms, error}`. |
-| `POST /evaluate/answer` (JSON: `question`, `answer`, optional `sources` `[{number, chunk_id, cited}]` from `/ask`, optional `expected_answer`) | F11: the Judge Agent scores the answer against the full text of the cited chunks (every given chunk if none is cited): `{faithfulness, answer_relevancy, unsupported_claims, reason, judge_error, attempts, judged_chunk_ids, missing_chunk_ids, usage}`. Scores are 1-5. A judge reply that is still unusable after one retry gives 200 with `judge_error` set and null scores. Unknown chunk IDs are listed in `missing_chunk_ids`. 400 for a blank question or answer; 503 `llm_unavailable`; 500 for other LLM errors. Thinking level `GEMINI_JUDGE_THINKING` (default `low`). |
-| `POST /ask` (JSON: `question`, 1-2000 chars) | F4: `route()` → retrieval for the routed KBs (`RETRIEVAL_TOP_K` per list) → `merge_ranked_lists` (top 10; F7: top `RERANK_CANDIDATES`, then the cross-encoder keeps the best 10) → grounded answer. `{question, answer, no_answer, off_topic, sources: [{number, chunk_id, document_id, document, page_start, page_end, kb_id, chunk_type, rrf_rank, rerank_score, snippet, cited}], kb_ids, route_reason, routing_fallback, rerank: {enabled, applied, model, candidates, top_n, latency_ms, error}, usage: {input_tokens, output_tokens, calls: [{step, model, input_tokens, output_tokens}]}}`. Off-topic (no KB routed): an answer listing the KB descriptions, no retrieval and no answer call. No hits: the no-answer sentence without an answer call. 501 `not_implemented` until `route()` exists; 503 `llm_unavailable` when the LLM stays rate-limited or unavailable after the retries; 500 if `route()` breaks its contract or the LLM call fails otherwise. |
+| `GET /kbs` | `{kbs: [{kb_id, name, description, enabled, counts: {queued, processing, success, failed}, total}]}` in config order. `name` and `description` come from `config/kb_descriptions.json` (F4); `enabled` is the stored flag (F12, default true). |
+| `PATCH /kbs/{kb_id}` (JSON: `{"enabled": bool}`, a JSON boolean only) | F12: stores the flag and returns the KB as `GET /kbs` lists it. 400 `unknown_kb` for a KB that isn't configured, 400 `validation_failed` for anything but a boolean. |
+| `GET /usage` | F12: `{generated_at, today_since, today, all_time, per_kb: [{kb_id, name, enabled, today, all_time}], unrouted: {today, all_time}, ingestion: [{kb_id, name, documents, chunks, table_chunks, model_tokens: 0, estimated_cost_usd: 0}], ingestion_note, recent_queries (newest 20), prices: {source, checked_on, tier, models}, price_note, latest_eval}`. Each period is `{queries, judge_only_calls, errors, input_tokens, output_tokens, tokens_by_step: {route, answer, judge}, estimated_cost_usd, cost_per_query_usd, average_latency_ms, average_rerank_latency_ms, unpriced_rows}`. "Today" starts at local midnight. A two-KB question counts in both KBs' rows. `latest_eval` is the newest `data/eval/runs/` file that asked every eval-set question (partial runs skipped), else the newest PROGRESS.md "Evaluation numbers" row, else null; its `estimated_cost_per_question_usd` needs a run file written after F12 (per-question calls), else null. |
+| `POST /search` (JSON: `query`, optional `kb_ids` (default: every configured KB), `top_k` 1-100 (default `RETRIEVAL_TOP_K`, 20), `top_n` 1-100 (default 10), `chunker` (default null = each document's own chunks, whatever strategy processed it; a name searches only that chunker), `rerank` (default `RERANK_ENABLED`)) | Debug retrieval evidence, no LLM (F3): `{query, kb_ids, skipped_kb_ids, chunker, top_k, top_n, results: {kb_id: {vector: [...], keyword: [...]}}, merged, merge_error}`; disabled KBs (F12) are skipped, named or by default, and listed in `skipped_kb_ids`. A hit is `{chunk_id, rank, score, source, text, document_id, original_filename, page_start, page_end, kb_id, chunk_type}`, from `success` documents only. `merged` is `merge_ranked_lists` over every KB's two lists. If the merge raises, `merged` is null and `merge_error` holds the canonical error (`not_implemented` until RRF exists), still with 200 and the raw lists. F7: when re-ranking, `merged` holds max(`top_n`, `RERANK_CANDIDATES`) hits in RRF order, and `reranked` the best `top_n` by cross-encoder score, each hit with `rrf_rank`, `rerank_score` and `rerank_rank` (null when re-ranking is off or failed); `rerank` = `{enabled, applied, model, candidates, top_n, latency_ms, error}`. |
+| `POST /evaluate/answer` (JSON: `question`, `answer`, optional `sources` `[{number, chunk_id, cited}]` from `/ask`, optional `expected_answer`, optional `query_id` from `/ask` (F12: the judge's tokens and cost go on that query log row; without it or for an unknown id, on a row of their own); the response adds `query_id`, the row used) | F11: the Judge Agent scores the answer against the full text of the cited chunks (every given chunk if none is cited): `{faithfulness, answer_relevancy, unsupported_claims, reason, judge_error, attempts, judged_chunk_ids, missing_chunk_ids, usage}`. Scores are 1-5. A judge reply that is still unusable after one retry gives 200 with `judge_error` set and null scores. Unknown chunk IDs are listed in `missing_chunk_ids`. 400 for a blank question or answer; 503 `llm_unavailable`; 500 for other LLM errors. Thinking level `GEMINI_JUDGE_THINKING` (default `low`). |
+| `POST /ask` (JSON: `question`, 1-2000 chars) | F4: `route()` → retrieval for the routed KBs (`RETRIEVAL_TOP_K` per list) → `merge_ranked_lists` (top 10; F7: top `RERANK_CANDIDATES`, then the cross-encoder keeps the best 10) → grounded answer. `{question, answer, no_answer, off_topic, all_kbs_disabled, sources: [{number, chunk_id, document_id, document, page_start, page_end, kb_id, chunk_type, rrf_rank, rerank_score, snippet, cited, source_url, ingested_at, age_days, stale}], kb_ids, disabled_kb_ids, route_reason, routing_fallback, rerank: {enabled, applied, model, candidates, top_n, latency_ms, error}, usage: {input_tokens, output_tokens, calls: [{step, model, input_tokens, output_tokens}]}, query_id}`. F12: only enabled KBs are routed; every KB disabled → the no-answer sentence, `all_kbs_disabled` true, no LLM call; `query_id` is the query log row (null if logging failed, which never fails the request). Off-topic (no KB routed): an answer listing the KB descriptions, no retrieval and no answer call. No hits: the no-answer sentence without an answer call. 501 `not_implemented` until `route()` exists; 503 `llm_unavailable` when the LLM stays rate-limited or unavailable after the retries; 500 if `route()` breaks its contract or the LLM call fails otherwise. |
 
 **Data layout.**
 - `data/corpus/<kb_id>/`: public documents, downloaded by hand. Git-ignored.
@@ -223,13 +245,13 @@ decision in the oral Q&A; `docs/FINAL_PLAN.md` lists, per phase, what Ethan must
 | Retrieval plumbing | per-KB vector and keyword search returning separate ranked lists | No | Ethan | F3 |
 | Hybrid merge (RRF) | merge the two ranked lists | Yes (Ethan wrote it) | Ethan | Done (F3) |
 | Re-ranking | re-rank the merged list with a local cross-encoder | Was yes; Claude built | Ethan | Done (F7) |
-| Query routing | pick the KB or KBs for a question | Was yes; Claude wrote it to Ethan's design | Ethan | Done (F4); skip disabled KBs and fix the 3+ KB fallback in Phase 4 |
+| Query routing | pick the KB or KBs for a question | Was yes; Claude wrote it to Ethan's design | Ethan | Done (F4); skips disabled KBs and the 3+ KB fallback is fixed (F12) |
 | Agent and LLM | provider interface (Gemini by default), grounded prompt, no-answer path | No | Ethan | F4 |
 | API | FastAPI endpoints for upload, status, inventory and ask | No | Ethan | F1, F4 |
 | UI | Streamlit Documents and Ask pages | No | Ethan (Claude-built) | F5 |
 | Evaluation | certified eval set, routing accuracy, hit@5, context recall, Judge Agent (faithfulness, answer relevancy) | No | Ethan | Done (F6, F11) |
-| Operations | query log, token and cost visibility, KB enable/disable | No | Ethan | F12 (Phase 4) |
-| Provenance and freshness | source URL, ingested-at, age and stale flag on sources and documents | No | Ethan | F13 (Phase 4) |
+| Operations | query log, token and cost visibility, KB enable/disable, Operations page | No | Ethan (Claude-built) | Done (F12) |
+| Provenance and freshness | source URL, ingested-at, age and stale flag on sources and documents | No | Ethan (Claude-built) | Done (F13) |
 
 ## 5. Quality and evaluation
 

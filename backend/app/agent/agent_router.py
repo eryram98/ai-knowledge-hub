@@ -123,7 +123,7 @@ def route(question, kb_descriptions, llm, thinking=ROUTER_THINKING):
     Returns:
         A dict:
             {
-                "kb_ids": [str, ...],  # 0, 1 or 2 configured KB ids, no duplicates
+                "kb_ids": [str, ...],  # 0, 1 or 2 KB ids (every given KB on a fallback), no duplicates
                 "reason": str,         # why these KBs were chosen
                 "fallback": bool,      # True only when routing failed (below)
             }
@@ -131,9 +131,12 @@ def route(question, kb_descriptions, llm, thinking=ROUTER_THINKING):
           fallback False.
         - Off-topic (no KB covers it): kb_ids [], fallback False.
         - Invalid LLM reply (it can't be parsed, it names a KB id that isn't
-          configured, or it has the wrong shape): kb_ids holds every configured
-          KB, fallback True, and reason says that routing failed.
+          configured, or it has the wrong shape): kb_ids holds every KB in
+          kb_descriptions, fallback True, and reason says that routing failed.
+          With 3 or more KBs that is more than 2; /ask accepts that for a
+          fallback only (F12).
         kb_ids is always a subset of kb_descriptions' keys, in config order.
+        /ask passes only the enabled KBs (F12), so a disabled KB is never routed.
 
     Raises:
         LlmUnavailableError: from llm.generate, not caught here. /ask turns it

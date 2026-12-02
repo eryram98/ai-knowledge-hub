@@ -79,16 +79,28 @@ class ApiClient:
                 body[key] = value
         return self._request("POST", "/search", ui_config.ASK_TIMEOUT_SECONDS, json=body)
 
-    def evaluate_answer(self, question, answer, sources, expected_answer=None):
+    def evaluate_answer(self, question, answer, sources, expected_answer=None, query_id=None):
         """Judge one answer (F11). sources: /ask sources; only number, chunk_id and cited are sent.
 
-        Returns {faithfulness, answer_relevancy, unsupported_claims, reason, judge_error, ..., usage}.
+        query_id (the /ask's) lets the API log the judge's tokens and cost on that question's row (F12).
+        Returns {faithfulness, answer_relevancy, unsupported_claims, reason, judge_error, ..., usage, query_id}.
         """
         body = {"question": question, "answer": answer,
                 "sources": [{key: source[key] for key in JUDGE_SOURCE_FIELDS} for source in sources]}
         if expected_answer is not None:
             body["expected_answer"] = expected_answer
+        if query_id is not None:
+            body["query_id"] = query_id
         return self._request("POST", "/evaluate/answer", ui_config.ASK_TIMEOUT_SECONDS, json=body)
+
+    def set_kb_enabled(self, kb_id, enabled):
+        """Enable or disable a KB (F12). Returns the KB as GET /kbs lists it; 400 unknown_kb for an unknown KB."""
+        path = "/kbs/{0}".format(quote(kb_id, safe=""))
+        return self._request("PATCH", path, ui_config.DEFAULT_TIMEOUT_SECONDS, json={"enabled": bool(enabled)})
+
+    def usage(self):
+        """GET /usage (F12): tokens, estimated cost, queries and latency, today and all time, per KB, and more."""
+        return self._request("GET", "/usage", ui_config.DEFAULT_TIMEOUT_SECONDS)
 
     def _request(self, method, path, timeout, **kwargs):
         url = self.base_url + path

@@ -10,6 +10,15 @@ entries go at the top of the "Session log (archived)" section below this line.
 
 New entries go here, newest first. The snapshot below keeps its own older session log.
 
+### 2026-12-01: F12 + KB enable/disable + F13 (branch `ethan/f12-ops`, from `main` `d9d4a69`)
+
+- Built the query log (`query_log` table, cost from `config/model_prices.json`), `GET /usage`, `PATCH /kbs/{kb_id}` with a stored flag (`kb_settings`), disabled KBs skipped by the router and `/search`, the all-disabled no-answer path without an LLM call, the 3+ KB fallback fix, provenance and freshness on `/ask` sources and documents, and the Operations page. `run_eval.py` now passes `query_id` to the judge and keeps each question's calls.
+- Prices checked 2026-12-01 at https://aistudio.google.com/docs/pricing: `gemini-3.5-flash-lite` $0.30 / $2.50 per 1M; `gemini-3.8-flash` and `gemini-3.6-flash` $0.75 / $3.75 until 2026-12-31, then $1.50 / $7.50.
+- Smoke test on a copy of the dev DB (no LLM): 7 documents with provenance (only `pico-datasheet.pdf` has a URL), 207 chunks / 18 table chunks, `/search` skips a disabled KB, all-disabled `/ask` makes 0 calls, latest eval = RERANK-ON run file.
+- Checks: backend 533 OK (6 skipped), UI 72 OK, scripts 52 OK, Ruff clean. No LLM calls.
+- Resolved known issue: "With 3 or more KBs, the router fallback would exceed the 2-KB cap and `/ask` would return 500" (a fallback may now name every enabled KB).
+- Moved from current decisions: **Eval set format (Claude, 2026-12-01):** added `tags` (`table`, `paraphrase`, `two_kb`, `off_topic`) to report groups without hand lists, and `certified` (false until the PMs or sponsor sign off).
+
 ### 2026-12-01: F7 re-ranking (branch `ethan/f7-rerank`, from `main` `510b1ea`)
 
 - Built `retrieval/retrieval_reranker.py` (`Reranker`, `CrossEncoderReranker`, `rerank`, `rank_candidates`),

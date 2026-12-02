@@ -14,12 +14,13 @@ from streamlit.testing.v1 import AppTest
 import ui_api_client
 import ui_messages
 from ui_api_client import KIND_BUSY, KIND_CONNECTION, ApiClientError
-from ui_fakes import FakeClient, ask_result, document, judge_result, strategy
+from ui_fakes import KBS, FakeClient, ask_result, document, judge_result, strategy, usage_result
 
 UI_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 APP_PATH = os.path.join(UI_DIR, "app.py")
 DOCUMENTS_PATH = os.path.join(UI_DIR, "views", "documents.py")
 ASK_PATH = os.path.join(UI_DIR, "views", "ask.py")
+OPERATIONS_PATH = os.path.join(UI_DIR, "views", "operations.py")
 TIMEOUT_SECONDS = 30
 
 # AppTest runs pages without a browser session; Streamlit warns about that on every run.
@@ -108,6 +109,28 @@ class DocumentsPageTest(PageTestCase):
                          ("Table-aware", "Baseline (fixed-size)"))
         self.assertIn("Chunking strategy", all_text(at))
         self.assertEqual(len(dataframe_rows(at, 1)), 3)  # the status table still lists every document
+
+    def test_status_table_shows_ingested_time_age_stale_flag_and_source(self):
+        client = FakeClient(documents=[
+            document("pico.pdf", "success", provenance={
+                "source_url": "https://datasheets.example/pico.pdf", "ingested_at": "2026-05-01T10:00:00Z",
+                "age_days": 214, "stale": True}),
+            document("policy.pdf", "success", provenance={"ingested_at": "2026-12-01T10:00:00Z", "age_days": 1,
+                                                          "stale": False}),
+            document("new.pdf", "queued"),
+        ])
+        at = self.run_page(DOCUMENTS_PATH, client)
+        rows = dataframe_rows(at, 1)
+        self.assertEqual([row["Age"] for row in rows], ["214 days (stale)", "1 day", ""])
+        self.assertEqual(rows[0]["Ingested"], "2026-05-01 10:00:00 UTC")
+        self.assertEqual(rows[0]["Source"], "https://datasheets.example/pico.pdf")
+        self.assertNotIsInstance(rows[1]["Source"], str)  # no URL (pandas shows the null as NaN)
+        self.assertIn("Stale: ingested longer ago than FRESHNESS_STALE_DAYS", all_text(at))
+
+    def test_kb_overview_says_which_kbs_are_disabled(self):
+        kbs = [dict(KBS[0]), dict(KBS[1], enabled=False)]
+        at = self.run_page(DOCUMENTS_PATH, FakeClient(kbs=kbs))
+        self.assertEqual([row["Searchable"] for row in dataframe_rows(at, 0)], ["Yes", "Disabled"])
 
     def test_strategy_table_is_hidden_until_a_document_is_processed(self):
         at = self.run_page(DOCUMENTS_PATH, FakeClient(documents=[document("new.pdf", "queued")]))
@@ -359,7 +382,7 @@ class AskPageTest(PageTestCase):
             unsupported_claims=["The board weighs 3 g."]))
         at = self.judge(client)
         self.assertIn(("evaluate_answer", "What are the board dimensions of the Pico?",
-                       "The board is 51 × 21 mm [2].", ["c1", "c2"]), client.calls)
+                       "The board is 51 × 21 mm [2].", ["c1", "c2"], 7), client.calls)
         metrics = {metric.label: metric.value for metric in at.metric}
         self.assertEqual(metrics["Faithfulness"], "5 / 5")
         self.assertEqual(metrics["Answer relevancy"], "4 / 5")
@@ -389,11 +412,111 @@ class AskPageTest(PageTestCase):
         at = self.ask(FakeClient(ask_response=result), "Who won the 1998 World Cup?")
         self.assertEqual([], [b.label for b in at.button if b.label == "Judge this answer"])
 
+    def test_sources_show_ingested_age_stale_flag_and_source_link(self):
+        sources = ask_result()["sources"]
+        sources[0].update(source_url=None, ingested_at="2026-12-01T10:00:00Z", age_days=0, stale=False)
+        sources[1].update(source_url="https://datasheets.example/pico datasheet.pdf",
+                          ingested_at="2026-05-01T10:00:00Z", age_days=214, stale=True)
+        at = self.ask(FakeClient(ask_response=ask_result(sources=sources)))
+        text = all_text(at)
+        self.assertIn("Ingested 214 days ago (stale) · Chunk c2", text)
+        self.assertIn("Ingested today · Chunk c1", text)
+        self.assertIn("[Source document](https://datasheets.example/pico%20datasheet.pdf)", text)
+        self.assertEqual(1, text.count("[Source document]"))  # none for the source without a URL
+
+    def test_every_kb_disabled_badge_and_disabled_note(self):
+        result = ask_result(no_answer=True, kb_ids=[], sources=[], all_kbs_disabled=True,
+                            disabled_kb_ids=["it_policies", "hw_datasheets"],
+                            answer="The knowledge base doesn't contain this.",
+                            route_reason="Every knowledge base is disabled, so nothing was searched.")
+        result["usage"] = {"input_tokens": 0, "output_tokens": 0, "calls": []}
+        text = all_text(self.ask(FakeClient(ask_response=result)))
+        self.assertIn("Every knowledge base is disabled", text)
+        self.assertNotIn("No answer in the knowledge base", text)
+        self.assertIn("Not searched, disabled on the Operations page: IT policies, Hardware datasheets", text)
+
     def test_blank_question_warns_without_calling_the_api(self):
         client = FakeClient()
         at = self.ask(client, "   ")
         self.assertIn("Type a question first.", all_text(at))
         self.assertNotIn("ask", [call[0] for call in client.calls])
+
+
+class OperationsPageTest(PageTestCase):
+    def test_toggles_show_the_stored_flags_and_a_switch_calls_the_api(self):
+        kbs = [dict(KBS[0]), dict(KBS[1], enabled=False)]
+        client = FakeClient(kbs=kbs, usage_response=usage_result())
+        at = self.run_page(OPERATIONS_PATH, client)
+        toggles = {toggle.label: toggle for toggle in at.toggle}
+        self.assertEqual((toggles["IT policies"].value, toggles["Hardware datasheets"].value), (True, False))
+        toggles["IT policies"].set_value(False).run()
+        self.assertFalse(at.exception, [getattr(e, "value", e) for e in at.exception])
+        self.assertIn(("set_kb_enabled", "it_policies", False), client.calls)
+        self.assertIn("IT policies is now disabled", "\n".join(s.value for s in at.success))
+        self.assertFalse({toggle.label: toggle for toggle in at.toggle}["IT policies"].value)
+
+    def test_a_failed_switch_shows_the_error_and_the_stored_flag(self):
+        error = ApiClientError(KIND_CONNECTION, "Can't reach the API at http://127.0.0.1:8000.")
+        client = FakeClient(usage_response=usage_result(), errors={"set_kb_enabled": error})
+        at = self.run_page(OPERATIONS_PATH, client)
+        at.toggle[0].set_value(False).run()
+        alerts = "\n".join(str(element.value) for element in list(at.error) + list(at.warning))
+        self.assertIn("Couldn't change IT policies.", alerts)
+        self.assertTrue(at.toggle[0].value)  # back to what the API stores
+
+    def test_quality_numbers_sit_next_to_the_cost_per_question(self):
+        at = self.run_page(OPERATIONS_PATH, FakeClient(usage_response=usage_result()))
+        metrics = {metric.label: metric.value for metric in at.metric}
+        self.assertEqual(metrics["Hit@5"], "86%")
+        self.assertEqual(metrics["Faithfulness"], "5.00 / 5")
+        self.assertEqual(metrics["Context recall"], "0.89")
+        self.assertEqual(metrics["Est. cost per question (eval)"], "$0.001510")
+        self.assertEqual(metrics["Est. cost per /ask (live)"], "$0.001160")
+        text = all_text(at)
+        self.assertIn("Latest eval: RERANK-ON, 2026-12-01 21:50, 15 questions, commit 507ec43, from eval run file "
+                      "eval_20261201_215050.json.", text)
+        self.assertIn("free tier this project uses is billed $0", text)
+
+    def test_usage_totals_per_kb_table_ingestion_and_recent_queries(self):
+        at = self.run_page(OPERATIONS_PATH, FakeClient(usage_response=usage_result()))
+        metrics = {metric.label: metric.value for metric in at.metric}
+        self.assertEqual((metrics["Questions"], metrics["Input tokens"], metrics["Est. cost"]),
+                         ("2", "7,000", "$0.002400"))
+        self.assertEqual(metrics["Avg latency"], "2.4 s")
+        per_kb = dataframe_rows(at, 0)
+        self.assertEqual([row["Knowledge base"] for row in per_kb],
+                         ["IT policies", "Hardware datasheets", "None (off-topic or every KB disabled)"])
+        self.assertEqual((per_kb[1]["Enabled"], per_kb[1]["Queries"], per_kb[1]["Cost per query"]),
+                         (False, 1, "$0.001200"))
+        self.assertEqual([row["Step"] for row in dataframe_rows(at, 1)], ["route", "answer", "judge"])
+        ingestion = dataframe_rows(at, 2)
+        self.assertEqual((ingestion[0]["Chunks"], ingestion[0]["Model tokens"], ingestion[0]["Est. cost"]),
+                         (120, 0, "$0.000000"))
+        recent = dataframe_rows(at, 3)
+        self.assertEqual((recent[0]["Question"], recent[0]["Routed to"], recent[0]["Outcome"],
+                          recent[0]["Est. cost"]),
+                         ("Flash on the Pico?", "Hardware datasheets", "Answered", "$0.001200"))
+        self.assertIn("counts in both rows", all_text(at))
+
+    def test_all_time_period_switches_the_figures(self):
+        at = self.run_page(OPERATIONS_PATH, FakeClient(usage_response=usage_result()))
+        at.segmented_control(key="ops_period").set_value("all_time").run()
+        metrics = {metric.label: metric.value for metric in at.metric}
+        self.assertEqual(metrics["Questions"], "5")
+        self.assertIn("1 judge call(s) not tied to a question", all_text(at))
+        self.assertEqual(dataframe_rows(at, 0)[0]["Queries"], 3)
+
+    def test_empty_states_without_eval_numbers_or_queries(self):
+        at = self.run_page(OPERATIONS_PATH, FakeClient(usage_response=usage_result(latest_eval=None, recent=[])))
+        text = all_text(at)
+        self.assertIn("No eval numbers yet", text)
+        self.assertIn("No questions asked yet", text)
+
+    def test_api_down_shows_the_error(self):
+        error = ApiClientError(KIND_CONNECTION, "Can't reach the API at http://127.0.0.1:8000.")
+        at = self.run_page(OPERATIONS_PATH, FakeClient(errors={"list_kbs": error}))
+        self.assertTrue(list(at.error) or list(at.warning))
+        self.assertEqual([], list(at.toggle))
 
 
 if __name__ == "__main__":
