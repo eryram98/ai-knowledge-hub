@@ -1,4 +1,4 @@
-"""Documents page: KB overview, multi-file upload and a self-refreshing status table."""
+"""Documents page: KB overview, upload, a self-refreshing status table and each document's chunking strategy."""
 
 from datetime import datetime
 
@@ -63,6 +63,35 @@ def document_rows(documents):
                     if document["ingestion_status"] == "failed" else ""),
         "Code": document.get("failure_code") or "",
     } for document in documents]
+
+
+STRATEGY_LABELS = {"baseline": "Baseline (fixed-size)", "table_aware": "Table-aware"}
+
+
+def strategy_label(value):
+    return STRATEGY_LABELS.get(value, value or "")
+
+
+def strategy_rows(documents):
+    """One row per processed document: applied vs recommended strategy (F8, F9) and the measures behind it."""
+    rows = []
+    for document in documents:
+        if not document.get("chunking_strategy"):
+            continue  # queued, processing, or failed before its text was saved
+        structure = document.get("structure") or {}
+        share = structure.get("table_char_share")
+        rows.append({
+            "File": document["original_filename"],
+            "Applied strategy": strategy_label(document["chunking_strategy"]),
+            "Recommended strategy": strategy_label(document.get("recommended_strategy")) or "Not available",
+            "Reason": document.get("recommendation_reason") or "",
+            "Pages": structure.get("page_count"),
+            "Tables": structure.get("table_count"),
+            "Table text %": round(share * 100, 1) if share is not None else None,
+            "Chunks": document.get("chunk_count"),
+            "Table chunks": document.get("table_chunk_count"),
+        })
+    return rows
 
 
 def upload_files(client, kb, files):
@@ -200,6 +229,18 @@ def status_table(kb_id):
         st.dataframe(document_rows(documents), hide_index=True, width="stretch")
     note = " Refreshing every {0} s while files are queued or processing.".format(POLL_SECONDS) if needs_polling else ""
     st.caption("Last refreshed {0}.{1}".format(datetime.now().strftime("%H:%M:%S"), note))
+
+    strategies = strategy_rows(documents)
+    if strategies:
+        st.markdown("**Chunking strategy**")
+        st.caption("Applied: how the document was chunked when it was processed. Recommended: what the "
+                   "structure analysis suggests (tables, share of text in tables, headings, line length).")
+        st.dataframe(strategies, hide_index=True, width="stretch",
+                     alt="Applied and recommended chunking strategy per document",
+                     column_config={
+                         "Reason": st.column_config.TextColumn(width="large"),
+                         "Table text %": st.column_config.NumberColumn(format="%.1f%%"),
+                     })
 
 
 status_table(kb_id)

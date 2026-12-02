@@ -14,7 +14,7 @@ from streamlit.testing.v1 import AppTest
 import ui_api_client
 import ui_messages
 from ui_api_client import KIND_BUSY, KIND_CONNECTION, ApiClientError
-from ui_fakes import FakeClient, ask_result, document, judge_result
+from ui_fakes import FakeClient, ask_result, document, judge_result, strategy
 
 UI_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 APP_PATH = os.path.join(UI_DIR, "app.py")
@@ -87,6 +87,41 @@ class DocumentsPageTest(PageTestCase):
         self.assertIn("Upload the file again", rows[2]["Problem"])
         self.assertEqual(rows[0]["Uploaded"], "2026-10-22 10:00:00 UTC")
         self.assertIn(("list_documents", "it_policies"), client.calls)
+
+    def test_strategy_table_shows_applied_and_recommended_strategy_with_reason(self):
+        client = FakeClient(documents=[
+            document("Process_UserData.pdf", "success", strategy=strategy()),
+            document("pico-w.pdf", "success", strategy=strategy(
+                recommended="baseline", reason="Only 2 small tables (1% of the text).", tables=2, share=0.009,
+                chunks=40, table_chunks=2)),
+            document("new.pdf", "queued"),
+        ])
+        at = self.run_page(DOCUMENTS_PATH, client)
+        rows = dataframe_rows(at, 2)
+        self.assertEqual([row["File"] for row in rows], ["Process_UserData.pdf", "pico-w.pdf"])  # queued: no row
+        self.assertEqual(rows[0], {
+            "File": "Process_UserData.pdf", "Applied strategy": "Table-aware", "Recommended strategy": "Table-aware",
+            "Reason": "1 table holds 32% of the text.", "Pages": 2, "Tables": 1, "Table text %": 31.7,
+            "Chunks": 6, "Table chunks": 2,
+        })
+        self.assertEqual((rows[1]["Applied strategy"], rows[1]["Recommended strategy"]),
+                         ("Table-aware", "Baseline (fixed-size)"))
+        self.assertIn("Chunking strategy", all_text(at))
+        self.assertEqual(len(dataframe_rows(at, 1)), 3)  # the status table still lists every document
+
+    def test_strategy_table_is_hidden_until_a_document_is_processed(self):
+        at = self.run_page(DOCUMENTS_PATH, FakeClient(documents=[document("new.pdf", "queued")]))
+        self.assertEqual(len(at.dataframe), 2)  # KB overview and status table only
+        self.assertNotIn("Chunking strategy", all_text(at))
+
+    def test_failed_analysis_shows_not_available(self):
+        failed = dict(strategy(), recommended_strategy=None, recommendation_reason="Structure analysis failed: boom",
+                      structure=None)
+        at = self.run_page(DOCUMENTS_PATH, FakeClient(documents=[document("a.pdf", "success", strategy=failed)]))
+        row = dataframe_rows(at, 2)[0]
+        self.assertEqual((row["Recommended strategy"], row["Reason"]),
+                         ("Not available", "Structure analysis failed: boom"))
+        self.assertIsNone(row["Tables"])
 
     def test_polling_is_on_while_a_document_is_queued(self):
         at = self.run_page(DOCUMENTS_PATH, FakeClient(documents=[document("new.pdf", "queued")]))

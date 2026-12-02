@@ -10,6 +10,15 @@ entries go at the top of the "Session log (archived)" section below this line.
 
 New entries go here, newest first. The snapshot below keeps its own older session log.
 
+### 2026-12-01: F8 Table Challenge + F9 recommendation (branch `ethan/f8-tables`, from `main` `d1ea50f`)
+
+- Built `TableAwarePdfExtractor` (pdfplumber 0.11.10), `TableSafeChunker`, `INGESTION_CHUNKING_STRATEGY` (default `table_aware`), the F9 `StructureAnalyzer`, `chunk_type`, `/documents` strategy fields, the Documents-page strategy table, `seed_corpus.py --strategy`, `run_eval.py --tag/--repeat/--ids/--pause` with pass rates, `index_stats.py`. Schema: 3 columns (Ethan approved), dev DB reseeded twice.
+- Probed the real PDFs first: footers, a 1-column note box and the boxed numbered list in `Process_UserData.pdf` came back as tables (filters added); pico headers span 3 rows with merged cells (x-position mapping); q10's table is a header-only fragment at the bottom of p14 plus a 7-column body on p15 (merged by x). pdfplumber takes 30-50 s per datasheet.
+- Test fix: `test_api_delete_document` waited only for the success status, but the worker's `on_finished` BM25 invalidate runs after it; `ingest()` now calls `job_queue.join()` (the session-start flake, reproducible once retrieval changed). Second session-start flake (`test_api_ask` fallback, read error under load) did not recur.
+- Eval: BASELINE rerun hit the free-tier rate limit on q06/q07 (judge) and q15 (ask); those three re-asked with `--ids --pause 10` and merged (disclosed in TABLE_CHALLENGE.md). Table-aware runs used `--pause 8`, no errors. q04: document now in top 5 but its table chunk is vector #1, BM25 not in top 20, RRF #13, so still no-answer (F7 target). Judge scored the same q04 decline relevancy 5 once and 1 twice.
+- Calls: 43 + 9 + 30 (baseline) + 43 + 30 (table_aware) = 155 planned, ~234k tokens, $0 free tier.
+- Tests: backend 451 (3 skipped), UI 55, scripts 47, Ruff clean.
+
 ### 2026-12-01: F11 Judge Agent and BASELINE (branch `ethan/f11-judge`, from `main` `e5a85ba`)
 
 - Built: `backend/app/evaluation/evaluation_judge.py` (prompt, parser, one retry, then `judge_error`),
@@ -497,6 +506,10 @@ Newest first. Old detail gets summarized. Scope and "Done when" live in `docs/SP
 
 Newest first. The 2026-10-20 decisions were made by Ethan in the setup session
 unless marked "(Claude, small call)".
+
+Moved from PROGRESS.md on 2026-12-01 (finished features, still valid):
+- **Delete document (Ethan, 2026-10-27):** hard delete, in order: SQLite rows (the source of truth), Chroma vectors by `document_id`, BM25 invalidate, stored upload file; each cleanup step safe to re-run; 404 unknown, 409 while queued or processing. Rejected: soft delete (a deleted-status filter in every read path adds risk and there's no recovery need yet; revisit with versioning in November) and vectors-first (a crash would leave a document that looks present but returns nothing; SQLite-first leaves only orphaned index entries a re-run can clean).
+- **Demo launcher (2026-10-26):** background processes via `cmd /c` with log redirects; PIDs in `logs/demo.pids` (git-ignored); busy ports are reported, never killed; Streamlit runs `--server.headless true` (the script opens the browser itself).
 
 | Date | Decision | Choice | Alternatives ruled out (why) | Owner |
 |---|---|---|---|---|

@@ -47,7 +47,7 @@ sources.
 | Language | Python 3.11, project `.venv` |
 | API | FastAPI (slim: `fastapi` + `uvicorn` + `python-multipart`, from F1) |
 | Database | SQLite, single writer, local. Dev DB at `backend/instance/ingestion.sqlite3` (git-ignored). No migrations: a schema change means deleting the dev DB. |
-| Text extraction | pypdf (baseline), plain TXT and MD |
+| Text extraction | pypdf (baseline), pdfplumber `0.11.10` for tables (`table_aware`, F8), plain TXT and MD |
 | Embeddings | `BAAI/bge-small-en-v1.5`, local on CPU, via sentence-transformers (from F2). 384 dimensions, normalized; the bge query instruction goes on queries only. The model name is a code constant, not `.env`. |
 | Vector store | Chroma, persistent on disk at `backend/instance/chroma/` (git-ignored), one collection `kb_<kb_id>` per KB, cosine distance, vectors from our embedder (Chroma's own embedder is off). Chunk text stays in SQLite. |
 | Keyword search | BM25 (`rank-bm25`), one in-memory index per KB and chunker, built lazily from SQLite chunks of `success` documents |
@@ -71,7 +71,7 @@ is added.
 | F2 | `sentence-transformers==6.1.0`, `torch==2.14.1`, `chromadb==1.5.9`, `rank-bm25==0.2.2` (Chroma also pulls in `uvicorn[standard]`, opentelemetry, kubernetes and grpcio) |
 | F4 | `google-genai==2.28.0` (2.31.0 was less than two weeks old on 2026-10-20) |
 | F5 | `streamlit==1.65.0` (needs 1.37 or later for `st.fragment(run_every=...)`; 1.66.x was less than two weeks old on 2026-10-22). Adds about 255 MB to the venv. |
-| F8 | `pdfplumber` (approved by Ethan in `docs/FINAL_PLAN.md`; pin chosen when added) |
+| F8 | `pdfplumber==0.11.10` (approved by Ethan; 0.11.11 was under two weeks old on 2026-12-01). Pulls in `pdfminer.six` and `pypdfium2`. |
 | F7 | none: the cross-encoder runs through the existing `sentence-transformers` |
 
 **How to run** (Windows PowerShell, repo root):
@@ -112,6 +112,11 @@ documents still `processing` from a crashed or killed run are marked `failed`
 re-upload them to process again. An embedding or indexing error fails the document with
 `indexing_failure`.
 
+**Chunking strategy (F8, F9).** `INGESTION_CHUNKING_STRATEGY` = `table_aware` (default) or `baseline`, applied when a
+document is processed and stored with it; `scripts\seed_corpus.py --strategy baseline` reseeds with the baseline.
+Every document also gets a rule-based recommendation (shown on the Documents page). `scripts\index_stats.py` prints
+chunk and table-chunk counts and the index size on disk. Method, numbers and limitations: `docs/TABLE_CHALLENGE.md`.
+
 **UI (F5).** The Streamlit command above opens `http://localhost:8501` with two pages,
 Documents and Ask. It reads `API_BASE_URL` from `.env` (default `http://127.0.0.1:8000`) and
 talks to the API over HTTP only; nothing under `ui/` imports a backend module (a test checks
@@ -145,11 +150,11 @@ and `batch_limit_exceeded` → 400; `not_found` → 404; `file_too_large` → 41
 | `POST /documents` (multipart: `kb_id`, one or more `files`) | 202 with per-file accepted or rejected results, even if every file was rejected. Every accepted file is enqueued. A request-level problem (unknown KB, too many files, body over the size cap) returns the canonical error instead. |
 | `GET /documents?kb_id=` | `{documents: [...]}`, newest first, without history |
 | `GET /documents/status?document_id=a&document_id=b` | Batch status: counts, progress, `missing_document_ids` |
-| `GET /documents/{id}` | Status, timestamps, `failure_code`, `failure_reason` and history |
+| `GET /documents/{id}` | Status, timestamps, `failure_code`, `failure_reason` and history. F8/F9 (also on every `GET /documents` entry): `chunking_strategy` (applied), `recommended_strategy`, `recommendation_reason`, `structure` `{page_count, table_count, table_char_share, heading_density, avg_line_length}`, `chunk_count`, `table_chunk_count`; all null until the document is processed |
 | `GET /kbs` | `{kbs: [{kb_id, name, description, counts: {queued, processing, success, failed}, total}]}` in config order. `name` and `description` come from `config/kb_descriptions.json` (F4). |
-| `POST /search` (JSON: `query`, optional `kb_ids` (default: every configured KB), `top_k` 1-100 (default `RETRIEVAL_TOP_K`, 20), `top_n` 1-100 (default 10), `chunker` (default the baseline)) | Debug retrieval evidence, no LLM (F3): `{query, kb_ids, chunker, top_k, top_n, results: {kb_id: {vector: [...], keyword: [...]}}, merged, merge_error}`. A hit is `{chunk_id, rank, score, source, text, document_id, original_filename, page_start, page_end, kb_id}`, from `success` documents only. `merged` is `merge_ranked_lists` over every KB's two lists. If the merge raises, `merged` is null and `merge_error` holds the canonical error (`not_implemented` until RRF exists), still with 200 and the raw lists. |
+| `POST /search` (JSON: `query`, optional `kb_ids` (default: every configured KB), `top_k` 1-100 (default `RETRIEVAL_TOP_K`, 20), `top_n` 1-100 (default 10), `chunker` (default null = each document's own chunks, whatever strategy processed it; a name searches only that chunker)) | Debug retrieval evidence, no LLM (F3): `{query, kb_ids, chunker, top_k, top_n, results: {kb_id: {vector: [...], keyword: [...]}}, merged, merge_error}`. A hit is `{chunk_id, rank, score, source, text, document_id, original_filename, page_start, page_end, kb_id, chunk_type}`, from `success` documents only. `merged` is `merge_ranked_lists` over every KB's two lists. If the merge raises, `merged` is null and `merge_error` holds the canonical error (`not_implemented` until RRF exists), still with 200 and the raw lists. |
 | `POST /evaluate/answer` (JSON: `question`, `answer`, optional `sources` `[{number, chunk_id, cited}]` from `/ask`, optional `expected_answer`) | F11: the Judge Agent scores the answer against the full text of the cited chunks (every given chunk if none is cited): `{faithfulness, answer_relevancy, unsupported_claims, reason, judge_error, attempts, judged_chunk_ids, missing_chunk_ids, usage}`. Scores are 1-5. A judge reply that is still unusable after one retry gives 200 with `judge_error` set and null scores. Unknown chunk IDs are listed in `missing_chunk_ids`. 400 for a blank question or answer; 503 `llm_unavailable`; 500 for other LLM errors. Thinking level `GEMINI_JUDGE_THINKING` (default `low`). |
-| `POST /ask` (JSON: `question`, 1-2000 chars) | F4: `route()` → retrieval for the routed KBs (`RETRIEVAL_TOP_K` per list) → `merge_ranked_lists` (top 10) → grounded answer. `{question, answer, no_answer, off_topic, sources: [{number, chunk_id, document_id, document, page_start, page_end, kb_id, snippet, cited}], kb_ids, route_reason, routing_fallback, usage: {input_tokens, output_tokens, calls: [{step, model, input_tokens, output_tokens}]}}`. Off-topic (no KB routed): an answer listing the KB descriptions, no retrieval and no answer call. No hits: the no-answer sentence without an answer call. 501 `not_implemented` until `route()` exists; 503 `llm_unavailable` when the LLM stays rate-limited or unavailable after the retries; 500 if `route()` breaks its contract or the LLM call fails otherwise. |
+| `POST /ask` (JSON: `question`, 1-2000 chars) | F4: `route()` → retrieval for the routed KBs (`RETRIEVAL_TOP_K` per list) → `merge_ranked_lists` (top 10) → grounded answer. `{question, answer, no_answer, off_topic, sources: [{number, chunk_id, document_id, document, page_start, page_end, kb_id, chunk_type, snippet, cited}], kb_ids, route_reason, routing_fallback, usage: {input_tokens, output_tokens, calls: [{step, model, input_tokens, output_tokens}]}}`. Off-topic (no KB routed): an answer listing the KB descriptions, no retrieval and no answer call. No hits: the no-answer sentence without an answer call. 501 `not_implemented` until `route()` exists; 503 `llm_unavailable` when the LLM stays rate-limited or unavailable after the retries; 500 if `route()` breaks its contract or the LLM call fails otherwise. |
 
 **Data layout.**
 - `data/corpus/<kb_id>/`: public documents, downloaded by hand. Git-ignored.

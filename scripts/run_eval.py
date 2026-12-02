@@ -2,11 +2,14 @@
 
     .venv\\Scripts\\python scripts\\run_eval.py                   (API must be running; asks before the LLM calls)
     .venv\\Scripts\\python scripts\\run_eval.py --judge --label BASELINE
+    .venv\\Scripts\\python scripts\\run_eval.py --judge --tag table --repeat 2 --no-progress
+        (F8: only the table questions, each asked twice, with a pass rate per question)
 
 Per question it records whether routing was correct, hit@5 (every expected source document among the
 first 5 sources), context recall (the share of expected sources among them), the latency and the tokens.
 With --judge (off by default) each on-topic answer also goes to POST /evaluate/answer, and the Judge
 Agent's Faithfulness and Answer Relevancy (1-5) are recorded; a judge failure is recorded, never fatal.
+Each run of a question also gets passed (see passed()); with --repeat the summary shows a pass rate.
 
 It prints a summary table, saves the run under data/eval/runs/ (git-ignored) and adds one row to the
 Evaluation table in docs/PROGRESS.md.
@@ -59,6 +62,15 @@ def expected_sources(item):
 
 def is_on_topic(item):
     return bool(expected_kbs(item))
+
+
+def select_items(items, tag=None, repeat=1, ids=None):
+    """The questions to ask, in order: only those with tag and in ids (if given), each repeated `repeat` times."""
+    if repeat < 1:
+        raise ValueError("repeat must be at least 1")
+    chosen = [item for item in items if (tag is None or tag in item.get("tags", []))
+              and (not ids or item["id"] in ids)]
+    return [item for item in chosen for _run in range(repeat)]
 
 
 def estimate_llm_calls(items, judge=False):
@@ -130,10 +142,16 @@ def judge_one(client, item, response, clock=time.monotonic):
     }
 
 
-def evaluate(client, items, clock=time.monotonic, out=print, now=datetime.now, judge=False):
-    """Ask every question once (and judge each on-topic answer if judge). Errors are recorded, not raised."""
+def evaluate(client, items, clock=time.monotonic, out=print, now=datetime.now, judge=False, pause_seconds=0.0,
+             sleep=time.sleep):
+    """Ask every question once (and judge each on-topic answer if judge). Errors are recorded, not raised.
+
+    pause_seconds waits between questions, to stay under the free tier's requests-per-minute limit.
+    """
     results = []
-    for item in items:
+    for index, item in enumerate(items):
+        if index and pause_seconds > 0:
+            sleep(pause_seconds)
         started = clock()
         result = {"id": item["id"], "question": item["question"], "expected_kb": item["expected_kb"],
                   "expected_source": item.get("expected_source"), "tags": item.get("tags", []), "error": None,
@@ -157,9 +175,40 @@ def evaluate(client, items, clock=time.monotonic, out=print, now=datetime.now, j
                 models=sorted({c["model"] for c in (response.get("usage") or {}).get("calls", [])}))
             if judge and is_on_topic(item):
                 result.update(judge_one(client, item, response, clock=clock))
+        result["passed"] = passed(result, judge)
         results.append(result)
         out(format_row(result))
     return results
+
+
+PASS_MIN_SCORE = 4
+
+
+def passed(result, judge=False):
+    """One run of one question passes when it was routed right, had no error and, if on topic, found every
+    expected source in the top 5 and answered (no no-answer reply); with the judge, faithfulness and answer
+    relevancy must also be at least PASS_MIN_SCORE. Retrieval is deterministic, the answer model is not,
+    so --repeat reports how often each question passes."""
+    if result["error"] or not result["routing_correct"]:
+        return False
+    if result["hit"] is None:  # off topic: routing to no KB is the whole job
+        return True
+    if not result["hit"] or result["no_answer"]:
+        return False
+    if judge:
+        return all(result[key] is not None and result[key] >= PASS_MIN_SCORE
+                   for key in ("faithfulness", "answer_relevancy"))
+    return True
+
+
+def pass_rates(results):
+    """{question id: {"passes": n, "runs": m}} in first-asked order."""
+    rates = {}
+    for result in results:
+        entry = rates.setdefault(result["id"], {"passes": 0, "runs": 0})
+        entry["runs"] += 1
+        entry["passes"] += 1 if result.get("passed") else 0
+    return rates
 
 
 def format_row(result):
@@ -210,6 +259,8 @@ def summarize(results, judge=False):
     summary.update(_group(results))
     tags = sorted({tag for r in results for tag in r.get("tags", [])})
     summary["by_tag"] = {tag: _group([r for r in results if tag in r.get("tags", [])]) for tag in tags}
+    summary["pass_rates"] = pass_rates(results)
+    summary["passed"] = sum(1 for r in results if r.get("passed"))
     if judge:
         scored = [r for r in results if r["faithfulness"] is not None]
         summary.update(
@@ -244,6 +295,10 @@ def summary_table(summary):
         rows.append(("Faithfulness (1-5)", _score_label(summary["faithfulness"], summary)))
         rows.append(("Answer relevancy (1-5)", _score_label(summary["answer_relevancy"], summary)))
         rows.append(("Judge errors", str(summary["judge_errors"])))
+    rows.append(("Passed runs", "{0} of {1}".format(summary["passed"], summary["questions"])))
+    if any(rate["runs"] > 1 for rate in summary["pass_rates"].values()):
+        for question_id, rate in summary["pass_rates"].items():
+            rows.append(("  {0} pass rate".format(question_id), "{0}/{1}".format(rate["passes"], rate["runs"])))
     rows.append(("Tokens (judge)", "{0} ({1})".format(summary["total_tokens"], summary["judge_tokens"])))
     rows.append(("Latency median / max", "{0:.1f} s / {1:.1f} s".format(
         summary["median_latency_seconds"], summary["max_latency_seconds"])))
@@ -328,9 +383,23 @@ def main(argv=None):
     parser.add_argument("--api-url", default=demo_common.DEFAULT_API_URL)
     parser.add_argument("--eval-set", default=demo_common.EVAL_SET_PATH)
     parser.add_argument("--no-progress", action="store_true", help="don't add a row to docs/PROGRESS.md")
+    parser.add_argument("--tag", help="only the questions with this tag, for example table")
+    parser.add_argument("--repeat", type=int, default=1,
+                        help="ask each question this many times and report its pass rate (default 1)")
+    parser.add_argument("--ids", help="only these question ids, comma-separated (for example to re-ask the "
+                                      "questions a rate limit broke)")
+    parser.add_argument("--pause", type=float, default=0.0,
+                        help="seconds to wait between questions (free-tier rate limit; default 0)")
     args = parser.parse_args(argv)
+    if args.repeat < 1:
+        parser.error("--repeat must be at least 1")
+    ids = {part.strip() for part in (args.ids or "").split(",") if part.strip()}
 
-    items = load_eval_set(args.eval_set)
+    items = select_items(load_eval_set(args.eval_set), tag=args.tag, repeat=args.repeat, ids=ids)
+    if not items:
+        print("No questions match{0}{1}.".format(" tag {0!r}".format(args.tag) if args.tag else "",
+                                                 " ids {0}".format(", ".join(sorted(ids))) if ids else ""))
+        return 1
     client = ApiClient(args.api_url)
     try:
         client.list_kbs()
@@ -339,14 +408,16 @@ def main(argv=None):
         return 1
     calls = estimate_llm_calls(items, judge=args.judge)
     retries = max_judge_retry_calls(items, judge=args.judge)
-    print("{0} questions through POST /ask{1}: {2} LLM calls planned{3} (more if the provider retries).".format(
-        len(items), " and POST /evaluate/answer" if args.judge else "", calls,
+    print("{0} question run(s){1} through POST /ask{2}: {3} LLM calls planned{4} (more if the provider "
+          "retries).".format(
+        len(items), " ({0} each x{1})".format(len(items) // args.repeat, args.repeat) if args.repeat > 1 else "",
+        " and POST /evaluate/answer" if args.judge else "", calls,
         ", up to {0} if every judge reply needs its retry".format(calls + retries) if retries else ""))
     if not demo_common.confirm("Run?", args.yes):
         print("Cancelled; no LLM calls were made.")
         return 1
 
-    results = evaluate(client, items, judge=args.judge)
+    results = evaluate(client, items, judge=args.judge, pause_seconds=args.pause)
     summary = summarize(results, judge=args.judge)
     commit = git_commit_label()
     print("")

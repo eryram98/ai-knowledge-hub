@@ -110,6 +110,23 @@ class TestSearchEndpoint(SearchApiTestCase):
             self.assertIsNone(top["page_start"])
         self.assertNotIn(policy_id, str(body["results"]))
 
+    def test_default_chunker_is_every_documents_own_and_a_name_narrows_it(self):
+        # F8: documents may be processed by either strategy, so /search defaults to all chunkers.
+        with TestClient(self.app) as client:
+            _policy_id, datasheet_id = self.ingest_both(client)
+            default = client.post("/search", json={"query": "gpio17", "kb_ids": ["hw_datasheets"]}).json()
+            chunker = self.app.state.artifact_repository.get_chunks(datasheet_id)[0]["chunker"]
+            named = client.post("/search", json={"query": "gpio17", "kb_ids": ["hw_datasheets"],
+                                                 "chunker": chunker}).json()
+            other = client.post("/search", json={"query": "gpio17", "kb_ids": ["hw_datasheets"],
+                                                 "chunker": "no-such-chunker"}).json()
+        self.assertIsNone(default["chunker"])
+        self.assertTrue(default["results"]["hw_datasheets"]["keyword"])
+        self.assertEqual(default["results"]["hw_datasheets"]["keyword"][0]["chunk_type"], "text")
+        self.assertEqual(named["chunker"], chunker)
+        self.assertEqual(named["results"], default["results"])
+        self.assertEqual(other["results"]["hw_datasheets"], {"vector": [], "keyword": []})
+
     def test_returns_raw_lists_per_kb_and_merged_list(self):
         policy_id, datasheet_id, body = self.search_datasheets()
         self.assertRawDatasheetLists(body, policy_id, datasheet_id)

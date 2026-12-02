@@ -38,7 +38,9 @@ class SQLiteArtifactRepository(object):
                     char_count INTEGER NOT NULL,
                     extractor TEXT,
                     extraction_metadata_json TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
+                    updated_at TEXT NOT NULL,
+                    chunking_strategy TEXT,
+                    structure_json TEXT
                 );
                 CREATE TABLE IF NOT EXISTS document_chunks (
                     chunk_id TEXT PRIMARY KEY,
@@ -51,6 +53,7 @@ class SQLiteArtifactRepository(object):
                     page_start INTEGER,
                     page_end INTEGER,
                     text TEXT NOT NULL,
+                    chunk_type TEXT NOT NULL DEFAULT 'text',
                     UNIQUE (document_id, chunker, chunk_index)
                 );
                 CREATE INDEX IF NOT EXISTS idx_document_chunks_kb_id
@@ -68,20 +71,23 @@ class SQLiteArtifactRepository(object):
         return connection
 
     def save_document_artifacts(self, document_id, kb_id, full_text, extraction_metadata,
-                                chunker_name, chunks):
+                                chunker_name, chunks, chunking_strategy=None, structure=None):
         """Save full text and replace this chunker's chunks in one transaction.
 
         chunks may be any iterable (for example a generator); it is consumed
         in batches. Re-running replaces earlier rows instead of duplicating
         them. Any failure, including one raised by the iterable, rolls back
         and leaves earlier artifacts intact. Returns the number of chunks saved.
+
+        chunking_strategy (F8) and structure (the F9 analysis dict) are stored
+        with the text. A chunk without chunk_type is stored as "text".
         """
         timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         metadata = extraction_metadata or {}
         rows = (
             (chunk["chunk_id"], document_id, kb_id, chunker_name, chunk["chunk_index"],
              chunk["start"], chunk["end"], chunk.get("page_start"), chunk.get("page_end"),
-             chunk["text"])
+             chunk["text"], chunk.get("chunk_type") or "text")
             for chunk in chunks
         )
         saved = 0
@@ -90,14 +96,18 @@ class SQLiteArtifactRepository(object):
             with connection:
                 connection.execute(
                     "INSERT INTO document_texts (document_id, kb_id, full_text, char_count, "
-                    "extractor, extraction_metadata_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) "
+                    "extractor, extraction_metadata_json, updated_at, chunking_strategy, structure_json) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
                     "ON CONFLICT(document_id) DO UPDATE SET kb_id = excluded.kb_id, "
                     "full_text = excluded.full_text, char_count = excluded.char_count, "
                     "extractor = excluded.extractor, "
                     "extraction_metadata_json = excluded.extraction_metadata_json, "
-                    "updated_at = excluded.updated_at",
+                    "updated_at = excluded.updated_at, "
+                    "chunking_strategy = excluded.chunking_strategy, "
+                    "structure_json = excluded.structure_json",
                     (document_id, kb_id, full_text, len(full_text), metadata.get("extractor"),
-                     json.dumps(metadata), timestamp),
+                     json.dumps(metadata), timestamp, chunking_strategy,
+                     json.dumps(structure) if structure is not None else None),
                 )
                 connection.execute(
                     "DELETE FROM document_chunks WHERE document_id = ? AND chunker = ?",
@@ -109,8 +119,8 @@ class SQLiteArtifactRepository(object):
                         break
                     connection.executemany(
                         "INSERT INTO document_chunks (chunk_id, document_id, kb_id, chunker, "
-                        "chunk_index, start_offset, end_offset, page_start, page_end, text) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        "chunk_index, start_offset, end_offset, page_start, page_end, text, chunk_type) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         batch,
                     )
                     saved += len(batch)
@@ -129,6 +139,8 @@ class SQLiteArtifactRepository(object):
                 return None
             result = dict(row)
             result["extraction_metadata"] = json.loads(result.pop("extraction_metadata_json"))
+            structure_json = result.pop("structure_json")
+            result["structure"] = json.loads(structure_json) if structure_json else None
             return result
         finally:
             connection.close()
@@ -152,16 +164,18 @@ class SQLiteArtifactRepository(object):
 
         This is the keyword index's corpus (F2): a document becomes searchable
         once the worker has marked it success, never while it is processing.
-        Ordered by document insertion, then chunk index, so results are stable.
+        chunker None means every chunker: each document's own chunks, whatever
+        strategy processed it (F8). Ordered by document insertion, then chunker
+        and chunk index, so results are stable.
         """
         connection = self._connect()
         try:
             rows = connection.execute(
                 "SELECT c.chunk_id, c.text FROM document_chunks AS c "
                 "JOIN ingestion_documents AS d ON d.document_id = c.document_id "
-                "WHERE c.kb_id = ? AND c.chunker = ? AND d.ingestion_status = ? "
-                "ORDER BY d.rowid, c.chunk_index",
-                (kb_id, chunker, INGESTION_STATUS_SUCCESS),
+                "WHERE c.kb_id = ? AND (? IS NULL OR c.chunker = ?) AND d.ingestion_status = ? "
+                "ORDER BY d.rowid, c.chunker, c.chunk_index",
+                (kb_id, chunker, chunker, INGESTION_STATUS_SUCCESS),
             ).fetchall()
             return [(row["chunk_id"], row["text"]) for row in rows]
         finally:
@@ -184,7 +198,7 @@ class SQLiteArtifactRepository(object):
         """Return {chunk_id: chunk fields + source metadata} for chunks of documents in success.
 
         Fields: chunk_id, text, document_id, kb_id, page_start, page_end,
-        original_filename. Unknown chunk IDs and chunks of documents not in
+        chunk_type, original_filename. Unknown chunk IDs and chunks of documents not in
         success are left out, so a search hit can't cite a processing or failed
         document.
         """
@@ -198,7 +212,7 @@ class SQLiteArtifactRepository(object):
                 batch = chunk_ids[start:start + LOOKUP_BATCH_SIZE]
                 rows = connection.execute(
                     "SELECT c.chunk_id, c.text, c.document_id, c.kb_id, c.page_start, c.page_end, "
-                    "json_extract(d.metadata_json, '$.original_filename') AS original_filename "
+                    "c.chunk_type, json_extract(d.metadata_json, '$.original_filename') AS original_filename "
                     "FROM document_chunks AS c "
                     "JOIN ingestion_documents AS d ON d.document_id = c.document_id "
                     "WHERE d.ingestion_status = ? AND c.chunk_id IN ({0})".format(", ".join("?" * len(batch))),
@@ -207,6 +221,42 @@ class SQLiteArtifactRepository(object):
                 for row in rows:
                     hits[row["chunk_id"]] = dict(row)
             return hits
+        finally:
+            connection.close()
+
+    def get_document_strategies(self, document_ids):
+        """Return {document_id: {chunking_strategy, structure, chunk_count, table_chunk_count}} (F8, F9).
+
+        Only documents with stored text are included: a queued, processing or
+        failed-before-saving document has no entry. structure is the F9
+        analysis dict, or None if it wasn't recorded.
+        """
+        document_ids = list(dict.fromkeys(document_ids))
+        result = {}
+        if not document_ids:
+            return result
+        connection = self._connect()
+        try:
+            for start in range(0, len(document_ids), LOOKUP_BATCH_SIZE):
+                batch = document_ids[start:start + LOOKUP_BATCH_SIZE]
+                placeholders = ", ".join("?" * len(batch))
+                rows = connection.execute(
+                    "SELECT t.document_id, t.chunking_strategy, t.structure_json, "
+                    "COUNT(c.chunk_id) AS chunk_count, "
+                    "COALESCE(SUM(c.chunk_type = 'table'), 0) AS table_chunk_count "
+                    "FROM document_texts AS t "
+                    "LEFT JOIN document_chunks AS c ON c.document_id = t.document_id "
+                    "WHERE t.document_id IN ({0}) GROUP BY t.document_id".format(placeholders),
+                    batch,
+                ).fetchall()
+                for row in rows:
+                    result[row["document_id"]] = {
+                        "chunking_strategy": row["chunking_strategy"],
+                        "structure": json.loads(row["structure_json"]) if row["structure_json"] else None,
+                        "chunk_count": row["chunk_count"],
+                        "table_chunk_count": row["table_chunk_count"],
+                    }
+            return result
         finally:
             connection.close()
 

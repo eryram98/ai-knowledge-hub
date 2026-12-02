@@ -94,6 +94,7 @@ def sources_for(hits, answer_text):
             "page_start": hit.get("page_start"),
             "page_end": hit.get("page_end"),
             "kb_id": hit["kb_id"],
+            "chunk_type": hit.get("chunk_type") or "text",
             "snippet": snippet(hit["text"]),
             "cited": number in cited,
         })

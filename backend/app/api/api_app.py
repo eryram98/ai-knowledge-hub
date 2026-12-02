@@ -79,7 +79,7 @@ from ingestion.ingestion_upload_service import IngestionUploadService, UploadFil
 from ingestion.ingestion_worker import start_background_worker
 from retrieval import retrieval_merge
 from retrieval.retrieval_config import RetrievalConfig
-from retrieval.retrieval_retriever import BASELINE_CHUNKER, SOURCE_KEYWORD, SOURCE_VECTOR, Retriever
+from retrieval.retrieval_retriever import SOURCE_KEYWORD, SOURCE_VECTOR, Retriever
 
 LOGGER = logging.getLogger(__name__)
 
@@ -111,7 +111,10 @@ class SearchRequest(BaseModel):
     kb_ids: Optional[List[str]] = Field(None, description="KBs to search; omitted means every configured KB")
     top_k: Optional[int] = Field(None, ge=1, le=MAX_SEARCH_TOP_K, description="Hits per ranked list")
     top_n: int = Field(retrieval_merge.DEFAULT_TOP_N, ge=1, le=MAX_SEARCH_TOP_N, description="Merged hits")
-    chunker: str = BASELINE_CHUNKER
+    chunker: Optional[str] = Field(
+        None, max_length=100,
+        description="Search only this chunker's chunks; omitted means each document's own chunks (F8)",
+    )
 
 
 class AskRequest(BaseModel):
@@ -292,7 +295,7 @@ def create_app(config=None, status_repository=None, artifact_repository=None, up
             kb_id, kb_error = upload_service.resolve_kb_id(kb_id)
             if kb_error is not None:
                 raise ApiError(kb_error)
-        return {"documents": status_service.list_documents(kb_id)}
+        return {"documents": _with_strategies(artifact_repository, status_service.list_documents(kb_id))}
 
     # Registered before /documents/{document_id}, so "status" is not taken as an ID.
     @app.get("/documents/status")
@@ -314,7 +317,7 @@ def create_app(config=None, status_repository=None, artifact_repository=None, up
             raise ApiError(build_ingestion_error(
                 ERROR_NOT_FOUND, details="Unknown document: {0}".format(document_id), field="document_id",
             ))
-        return status
+        return _with_strategies(artifact_repository, [status])[0]
 
     @app.delete("/kbs/{kb_id}/documents/{document_id}")
     async def delete_document(kb_id: str, document_id: str):
@@ -549,6 +552,32 @@ def _public_upload_response(response):
         for entry in response["files"]
     ]
     return public
+
+
+STRUCTURE_FIELDS = ("page_count", "table_count", "table_char_share", "heading_density", "avg_line_length")
+
+
+def _with_strategies(artifact_repository, documents):
+    """Add the F8 applied strategy and the F9 recommendation to status dicts (null until processed).
+
+    Fields: chunking_strategy, recommended_strategy, recommendation_reason,
+    structure {page_count, table_count, table_char_share, heading_density,
+    avg_line_length}, chunk_count, table_chunk_count.
+    """
+    stored = artifact_repository.get_document_strategies([document["document_id"] for document in documents])
+    for document in documents:
+        entry = stored.get(document["document_id"]) or {}
+        analysis = entry.get("structure") or {}
+        document["chunking_strategy"] = entry.get("chunking_strategy")
+        document["recommended_strategy"] = analysis.get("recommended_strategy")
+        document["recommendation_reason"] = analysis.get("reason")
+        document["structure"] = (
+            {field: analysis.get(field) for field in STRUCTURE_FIELDS}
+            if any(field in analysis for field in STRUCTURE_FIELDS) else None
+        )
+        document["chunk_count"] = entry.get("chunk_count")
+        document["table_chunk_count"] = entry.get("table_chunk_count")
+    return documents
 
 
 def _fail_interrupted_documents(status_repository, vector_index):

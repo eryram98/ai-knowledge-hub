@@ -7,6 +7,8 @@ accepted document is success or failed, prints a summary and stops the API.
     .venv\\Scripts\\python scripts\\seed_corpus.py            (asks before wiping)
     .venv\\Scripts\\python scripts\\seed_corpus.py --no-wipe --api-url http://127.0.0.1:8000
         (seed an API that is already running, without wiping or starting anything)
+    .venv\\Scripts\\python scripts\\seed_corpus.py --strategy baseline
+        (F8: process every document with the baseline instead of the default table_aware)
 
 Exit code 1 when a document ends `failed`, the API can't be reached, or you decline the wipe.
 A file the API rejects (for example one over the size limit) is listed but doesn't fail the run.
@@ -30,6 +32,9 @@ POLL_SECONDS = 2.0
 DEFAULT_TIMEOUT_SECONDS = 900.0
 API_START_TIMEOUT_SECONDS = 60.0
 DB_FILE_NAMES = ("ingestion.sqlite3", "ingestion.sqlite3-wal", "ingestion.sqlite3-shm")
+# F8: the chunking strategy the started API applies (INGESTION_CHUNKING_STRATEGY in backend config).
+STRATEGY_ENV = "INGESTION_CHUNKING_STRATEGY"
+STRATEGIES = ("baseline", "table_aware")
 
 
 def discover_corpus(corpus_dir):
@@ -145,11 +150,23 @@ def exit_code(rows):
     return 1 if any(row["status"] == "failed" for row in rows) else 0
 
 
-def start_api(port, repo_root=demo_common.REPO_ROOT):
+def api_environment(strategy=None, base=None):
+    """The API process's environment: INGESTION_CHUNKING_STRATEGY set when a strategy is given (F8).
+
+    A real environment variable wins over .env (load_dotenv(override=False)), so
+    this is how one run can measure the baseline without editing .env.
+    """
+    env = dict(os.environ if base is None else base)
+    if strategy:
+        env[STRATEGY_ENV] = strategy
+    return env
+
+
+def start_api(port, repo_root=demo_common.REPO_ROOT, strategy=None):
     return subprocess.Popen(
         [sys.executable, "-m", "uvicorn", "api.api_app:create_app", "--factory",
          "--app-dir", os.path.join("backend", "app"), "--port", str(port), "--log-level", "warning"],
-        cwd=repo_root)
+        cwd=repo_root, env=api_environment(strategy))
 
 
 def wait_for_api(client, process, timeout_seconds=API_START_TIMEOUT_SECONDS):
@@ -170,7 +187,14 @@ def main(argv=None):
                         help="seed an already running API at --api-url; wipe nothing and start nothing")
     parser.add_argument("--api-url", default=demo_common.DEFAULT_API_URL)
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_SECONDS, help="seconds to wait for indexing")
+    parser.add_argument("--strategy", choices=STRATEGIES,
+                        help="chunking strategy for the API this script starts (default: the API's config, "
+                             "table_aware unless .env says otherwise); not with --no-wipe")
     args = parser.parse_args(argv)
+    if args.strategy and args.no_wipe:
+        print("--strategy applies to the API this script starts; with --no-wipe, set {0} for the running "
+              "API instead.".format(STRATEGY_ENV))
+        return 1
 
     corpus = discover_corpus(demo_common.CORPUS_DIR)
     if not any(corpus.values()):
@@ -194,7 +218,8 @@ def main(argv=None):
         print("Cancelled; nothing was changed.")
         return 1
     print("removed: " + (", ".join(wipe_instance(demo_common.INSTANCE_DIR)) or "nothing"))
-    process = start_api(int(args.api_url.rsplit(":", 1)[-1]))
+    print("chunking strategy: {0}".format(args.strategy or "the API's default (INGESTION_CHUNKING_STRATEGY)"))
+    process = start_api(int(args.api_url.rsplit(":", 1)[-1]), strategy=args.strategy)
     try:
         wait_for_api(client, process)
         rows = seed(client, corpus, args.timeout)

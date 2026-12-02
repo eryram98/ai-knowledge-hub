@@ -11,7 +11,7 @@ if APP_DIR not in sys.path:
 
 from ingestion.ingestion_chunking import FixedSizeCharChunker
 from ingestion.ingestion_config_manager import (
-    DEFAULT_CHUNK_OVERLAP_CHARS, DEFAULT_CHUNK_SIZE_CHARS, IngestionConfig,
+    DEFAULT_CHUNK_OVERLAP_CHARS, DEFAULT_CHUNK_SIZE_CHARS, DEFAULT_CHUNKING_STRATEGY, IngestionConfig,
 )
 
 LOGGER_NAME = "ingestion.ingestion_config_manager"
@@ -54,6 +54,30 @@ class TestChunkingConfig(unittest.TestCase):
         with mock.patch("ingestion.ingestion_config_manager.LOGGER") as logger:
             config_with("500", "0")
         logger.warning.assert_not_called()
+
+
+def config_with_strategy(raw):
+    with mock.patch.dict(os.environ, {"INGESTION_CHUNKING_STRATEGY": raw}):
+        return IngestionConfig()
+
+
+class TestChunkingStrategyConfig(unittest.TestCase):
+    """F8: INGESTION_CHUNKING_STRATEGY = baseline | table_aware, default table_aware."""
+
+    def test_default_is_table_aware(self):
+        self.assertEqual(DEFAULT_CHUNKING_STRATEGY, "table_aware")
+        self.assertEqual(config_with_strategy("").chunking_strategy, "table_aware")
+
+    def test_reads_environment_case_insensitively(self):
+        self.assertEqual(config_with_strategy(" Baseline ").chunking_strategy, "baseline")
+        config = config_with_strategy("table_aware")
+        self.assertEqual(config.as_dict()["chunking_strategy"], "table_aware")
+
+    def test_unknown_strategy_falls_back_with_warning(self):
+        with self.assertLogs(LOGGER_NAME, level="WARNING") as logs:
+            config = config_with_strategy("semantic")
+        self.assertEqual(config.chunking_strategy, "table_aware")
+        self.assertIn("'semantic'", logs.output[0])
 
 
 if __name__ == "__main__":
