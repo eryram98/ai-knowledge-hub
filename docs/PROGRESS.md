@@ -7,11 +7,11 @@ it unless you need that detail, and then Grep it.
 ## Now
 
 - **Branch:** `ethan/f8-tables`, local-only, from `main` (`d1ea50f`, F11 merged as PR #13).
-- **Current feature:** Phase 2, F8 Table Challenge + F9 recommendation. Files: new `ingestion_table_extraction.py`, `ingestion_structure_analysis.py`, `ingestion_strategy.py`; `TableSafeChunker`; pipeline, artifact repository (3 columns), retriever default, `/documents` fields, Documents page, `seed_corpus.py --strategy`, `run_eval.py --tag/--repeat`, `index_stats.py`. Risks: pdfplumber is ~40 s per datasheet; header guessed from position; schema change needs the dev DB wiped (reseed); retrieval now searches every chunker.
-- **Next (final demo 2026-12-08):** Phase 2 F8 Table Challenge + F9 recommendation; Phase 3 F7 re-ranking; Phase 4 F12 usage and cost, KB enable/disable, F13 provenance and freshness; Phase 5 demo hardening. Backup video still not recorded.
+- **Current feature:** none. F8 + F9 done with the TABLE_AWARE row (2026-12-01, Ethan approved ~146 calls); details in `docs/TABLE_CHALLENGE.md`. Dev DB reseeded with `table_aware` (old copy: `backend/instance_backup/pre_f8_2026-12-01/`).
+- **Next (final demo 2026-12-08):** Ethan pushes `ethan/f8-tables` and opens the PR; then Phase 3 F7 re-ranking (re-check q04: its table chunk is vector #1 but RRF #13); Phase 4 F12, KB enable/disable, F13; Phase 5 demo hardening. Backup video still not recorded.
 - **Waiting on people:** PMs or sponsor to certify `q01`-`q15` (all `certified: false`); someone to confirm the blank MANIFEST URLs.
 - **Ethan by hand:** your `.env` line 11 points at the deleted `docs/decisions.md`.
-- **Live risks:** Gemini latency varies (1-79 s per `/ask`; warm up first); free-tier quota (each `/ask` is 2 calls); baseline retrieval splits datasheet tables. Final demo 2026-12-08. Old countdown: archive.
+- **Live risks:** Gemini latency varies (1-79 s per `/ask`; warm up first); free-tier quota (each `/ask` is 2 calls; back-to-back eval runs hit the rate limit, use `--pause 8`); q04 still no-answer until F7. Final demo 2026-12-08. Old countdown: archive.
 
 ## Features
 
@@ -28,8 +28,8 @@ it unless you need that detail, and then Grep it.
 | - | Delete a document (API + UI), added 2026-10-27 | Done | `ethan/delete-document` | `74198cd` (PR #11) |
 | - | Phase 0: final re-plan, certified set (15 q), MANIFEST URLs, 2026-12-01 | Done | `ethan/final-plan` | `b129162` (PR #12) |
 | F11 | Certified questions and Judge Agent | Done (questions not certified yet) | `ethan/f11-judge` | `1fbf6df` + docs commit |
-| F8 | Table Challenge (Claude builds; coach mode ended) | Phase 2 | | |
-| F9 | Strategy recommendation (Claude builds) | Phase 2 | | |
+| F8 | Table Challenge (Claude built; coach mode ended) | Done | `ethan/f8-tables` | `0255bda` + this commit |
+| F9 | Strategy recommendation (Claude built) | Done | `ethan/f8-tables` | `0255bda` + this commit |
 | F7 | Re-ranking (Claude builds) | Phase 3 | | |
 | F12 | Token and cost visibility, KB enable/disable | Phase 4 | | |
 | F13 | Provenance and one freshness indicator | Phase 4 | | |
@@ -48,10 +48,12 @@ Earlier work (tasks 1-3 by Erynn, extraction, chunking, kb_id) and the old task-
 - **F11 (Ethan, 2026-12-01):** Judge Agent = one Gemini call per answer scoring Faithfulness and Answer Relevancy 1-5 with a one-line reason, JSON; hit@5 and context recall computed without an LLM. Rejected: RAGAS (heavy, many LLM calls per question).
 - **F12 (Ethan, 2026-12-01):** one SQLite query log row per `/ask` (kb_ids, tokens in/out per call, latency, estimated cost from per-model prices in config); ingestion token cost shown as 0 (local embeddings).
 - **F13 (Ethan, 2026-12-01):** provenance = document, page, KB, source URL from MANIFEST, ingested-at; freshness = age since ingestion, stale past a configurable number of days.
+- **F8 build (Claude, 2026-12-01):** pdfplumber 0.11.10 (0.11.11 under two weeks old); table chunk limit = the text chunk size (1000); header = row 0 + following rows with a blank first cell (max 4), merged cells spread by x-position; cross-page merge when a table ends in the bottom quarter and the next starts in the top quarter (header-only part mapped by x, else same column count); caption adds the document's own "Table N." title; a boxed list (most rows one filled cell) stays text.
+- **Retrieval across strategies (Claude, 2026-12-01):** `Retriever` and `/search` default to `chunker=None` = every document's own chunks (a document is processed once, with one strategy), so `/ask` sees both strategies; an explicit `chunker` still narrows. `chunk_type` on hits and `/ask` sources.
+- **F9 rules (Claude, 2026-12-01):** non-PDF or no tables → baseline; table text ≥ 15% or ≥ 3 tables → table_aware; tables + avg line < 45 chars → table_aware; else baseline. Baseline PDFs still get pdfplumber table detection so advice doesn't depend on the applied strategy; an analyzer failure is recorded, never fails the document. Thresholds set on this corpus.
+- **Eval pass rule (Claude, 2026-12-01):** a run passes when routed right, hit@5, answered (not no-answer) and, with the judge, faithfulness and relevancy ≥ 4. `run_eval.py --tag/--repeat` give pass rates; `--ids/--pause` re-ask rate-limited questions (used once for the BASELINE rerun, disclosed).
 - **Eval set format (Claude, 2026-12-01):** added `tags` (`table`, `paraphrase`, `two_kb`, `off_topic`) to report groups without hand lists, and `certified` (false until the PMs or sponsor sign off).
 - **F11 build (Claude, 2026-12-01):** the eval script judges through `POST /evaluate/answer` (it stays an HTTP client); the judge sees the full text of the cited chunks (every given chunk if none is cited); off-topic questions aren't judged; an answer without claims scores faithfulness 5, and declining when the chunks hold the answer scores relevancy 1; `GEMINI_JUDGE_THINKING` defaults to `low`; the eval table gains Context recall and Answer relevancy columns.
-- **Delete document (Ethan, 2026-10-27):** hard delete, in order: SQLite rows (the source of truth), Chroma vectors by `document_id`, BM25 invalidate, stored upload file; each cleanup step safe to re-run; 404 unknown, 409 while queued or processing. Rejected: soft delete (a deleted-status filter in every read path adds risk and there's no recovery need yet; revisit with versioning in November) and vectors-first (a crash would leave a document that looks present but returns nothing; SQLite-first leaves only orphaned index entries a re-run can clean).
-- **Demo launcher (2026-10-26):** background processes via `cmd /c` with log redirects; PIDs in `logs/demo.pids` (git-ignored); busy ports are reported, never killed; Streamlit runs `--server.headless true` (the script opens the browser itself).
 - **Stack:** Python 3.11 `.venv`; FastAPI (slim); SQLite, single writer, WAL, no migrations; Chroma per KB; BM25 per KB; bge-small on CPU; Gemini free tier behind a provider interface.
 - **UI:** Streamlit as an HTTP-only client (a deviation from the Phase 1 deck's JavaScript UI; the sponsor approved flexibility). Owner: Ethan, built by Claude.
 - **Cost:** $0 target, about $10 cap for the semester; ask before any run over 20 LLM calls.
@@ -61,21 +63,17 @@ Earlier work (tasks 1-3 by Erynn, extraction, chunking, kb_id) and the old task-
 - **Model:** `gemini-3.5-flash-lite`, `minimal` thinking for both steps (`generate(..., thinking=)` sends Gemini's `thinking_level`), 20 s per-attempt timeout, all overridable in `.env`.
 - **LLM retries:** 429, 503, 504 and network errors, `LLM_MAX_RETRIES` (3) with 2/4/8 s backoff, then 503 `llm_unavailable` with `Retry-After: 30`.
 - **Router:** LLM classification from the KB descriptions with 4 few-shots and a JSON reply; an invalid reply falls back to every KB; examples only for configured KBs; no repair of bad ids.
-- **`/ask` errors:** 501 until `route()` exists; 503 when the LLM stays unavailable; other LLM errors and a contract-breaking `route()` → 500.
-- **`/ask` answer:** merged top 10 in the prompt; no hits → the no-answer sentence without a call; every prompted chunk returned with `cited` and a 300-character snippet.
+- **`/ask`:** 501 until `route()` exists; 503 when the LLM stays unavailable; other LLM errors and a contract-breaking `route()` → 500. Merged top 10 in the prompt; no hits → the no-answer sentence without a call; every prompted chunk returned with `cited`, `chunk_type` and a 300-character snippet.
 - **Prompts:** the grounding prompt (`agent_answer.py`) and routing prompt (`agent_router.py`) are approved; changing either needs Ethan's approval. The judge prompt (`evaluation_judge.py`, F11) is not approved yet.
 - **Merge contract:** `merge_ranked_lists(ranked_lists, k=60, top_n=10)` → `fused_score` and `sources`, ties by `chunk_id`; ValueError for a bad `k` or `top_n`; repeats and extra fields not policed.
-- **Vector filter:** Chroma `document_id $in` the `success` IDs, plus a SQLite check; ranks reassigned 1..n.
-- **`/search`:** returns 200 with the raw lists when the merge fails (`merge_error`); `kb_ids` defaults to every KB; `top_k`/`top_n` 1-100.
-- **Retrieval config:** `RetrievalConfig` (`RETRIEVAL_TOP_K`, 20), separate from Erynn's `IngestionConfig`.
+- **Retrieval:** Chroma filter `document_id $in` the `success` IDs plus a SQLite check, ranks reassigned 1..n; `/search` returns 200 with the raw lists when the merge fails (`merge_error`), `kb_ids` default every KB, `top_k`/`top_n` 1-100, `chunker` default every chunker; `RetrievalConfig` (`RETRIEVAL_TOP_K`, 20) separate from Erynn's `IngestionConfig`.
 - **Index layout:** collection `kb_<kb_id>`, cosine, our embedder only, the model name recorded and a mismatch refused; Chroma at `backend/instance/chroma/` beside the DB.
 - **BM25:** chunks of `success` documents only, invalidated when a document finishes; a hit is any chunk sharing a query term.
 - **Pipeline:** `DocumentProcessor` requires an indexer and marks success only after indexing.
-- **Uploads:** 202 with per-file results; a request-body cap plus a per-file chunked copy; sanitized base names; `temp_file_path` never sent to clients; source stays `"UI"`.
-- **Startup:** queued documents are re-enqueued; documents left processing are failed with `internal_failure` ("interrupted by server restart").
+- **Uploads:** 202 with per-file results; a request-body cap plus a per-file chunked copy; sanitized base names; `temp_file_path` never sent to clients; source stays `"UI"`. On startup, queued documents are re-enqueued; documents left processing are failed with `internal_failure` ("interrupted by server restart").
 - **Lint:** Ruff rules E and F, line length 120, E402 ignored in `backend/tests`.
-- **Dev DB:** rebuilt 2026-10-22 from `data/corpus/` without RP2040; duplicate policy is `allow`, so don't re-upload indexed files.
-- **PDF baseline:** pypdf text layer, no OCR. `PdfTextExtractor` and `FixedSizeCharChunker` stay as the Table Challenge baseline.
+- **Dev DB:** reseeded 2026-12-01 with `table_aware` from `data/corpus/` (7 documents, RP2040 not on disk, Pi 5 brief too big); duplicate policy is `allow`, so don't re-upload indexed files.
+- **PDF baseline:** pypdf text layer, no OCR. `PdfTextExtractor` and `FixedSizeCharChunker` stay as the Table Challenge baseline (`INGESTION_CHUNKING_STRATEGY=baseline`); `table_aware` registers beside them.
 
 ## Known issues
 
@@ -94,7 +92,8 @@ Earlier work (tasks 1-3 by Erynn, extraction, chunking, kb_id) and the old task-
 - UI: the KB table on Documents refreshes only on a full rerun; the status table refreshes every 2 s while needed.
 - UI: `ui/ui_messages.py` copies the error codes, so a new code needs a line there (otherwise the API's message shows).
 - UI: `.streamlit/config.toml` is read only when Streamlit starts from the repo root, and its 25 MB must match `INGESTION_MAX_FILE_SIZE_MB`.
-- q04 (approvers table in `Process_UserData.pdf`) misses hit@5 and gets the no-answer reply (2026-10-22 and the 2026-12-01 BASELINE): the table-heavy short document loses to the long policy. Demo step 5 uses it; F8 and F7 should move it. The other 4 table questions hit.
+- q04 (approvers table in `Process_UserData.pdf`) still gets the no-answer reply with `table_aware` (3/3): its table chunk is vector #1 but not in BM25's top 20, so RRF puts it at #13, outside the top 10 the model sees. Hit@5 counts it (the document's text chunk is #2). F7 should lift it; demo step 5 depends on that.
+- The judge is not consistent: it scored q04's identical decline relevancy 5 once and 1 twice (2026-12-01). The judge prompt is still unapproved. Old DB copies in `backend/instance_backup/` predate the F8 columns and won't open with the new code.
 - Latency by time of day: `/ask` 29-79 s at about 11:30 and 1.4-2.0 s at 14:36 on 2026-10-22; on 2026-12-01 at 17:14 the first `/ask` took 110 s, then median 2.3 s with some 18-26 s. Cause unconfirmed.
 - `/ask` snippets can start mid-word (overlapping chunks); cosmetic.
 - Expected test noise: pypdf "invalid pdf header"/"EOF marker" lines and Streamlit "missing ScriptRunContext" warnings.
@@ -117,6 +116,8 @@ For Ethan:
 
 | Date | Commit | Eval set size | Routing accuracy | Hit@5 | Context recall | Faithfulness | Answer relevancy | Notes |
 |---|---|---|---|---|---|---|---|---|
+| 2026-12-01 | 0255bda + eval-script options | 15 | 100% (15/15) | **100% (14/14)** | **1.00** | 5.00 (n=14) | 5.00 (n=14) | **TABLE_AWARE** (pdfplumber tables as Markdown chunks; 207 chunks, 18 table chunks; Chroma 1,159,496 B unchanged, SQLite -2.8%); table questions hit@5 5/5, and 15/15 over 3 runs each; table pass rate 12/15 (q04 0/3: document in top 5 but its table chunk is RRF #13, so no-answer; F7 target); 62773 tokens (16402 judge); latency median 1.4 s; `--pause 8`, no errors. Detail: `docs/TABLE_CHALLENGE.md` |
+| 2026-12-01 | 0255bda | 15 | 100% (15/15) | 93% (13/14) | 0.93 | 5.00 (n=14) | 5.00 (n=14) | **BASELINE rerun** on this branch (`--strategy baseline`; 204 chunks, 0 table chunks); table questions hit@5 4/5, 12/15 over 3 runs; table pass rate 11/15 (q04 0/3 MISS, q11 2/3 a no-answer); q06/q07 judge and q15 `/ask` hit the rate limit and were re-asked once with `--ids --pause 10` (raw first pass: 14/15, 12/14, n=11); 67144 tokens incl. retry |
 | 2026-12-01 | 1fbf6df | 15 | 100% (15/15) | 93% (13/14) | 0.93 | 4.92 (n=13) | 4.62 (n=13) | **BASELINE**; table questions hit@5 80% (4/5); 65653 tokens (15890 judge); latency median 2.3 s, max 110.0 s; asked 17:13:47-17:17:45 local; 1 judge error(s): q06 `llm_unavailable` after the retries (its hit@5 counts); q04 MISS again: no-answer, judge relevancy 1; q11 faith 4 rel 4: the answer cited the Pico W datasheet's "at least January 2028", not the guide's January 2036; q01 took 110 s (cold start). "-dirty" was only Ethan's uncommitted FINAL_PLAN.md edit |
 | 2026-10-22 | 0ec3924-dirty | 8 | 100% (8/8) | 86% (6/7) | not measured | not run | not run | 24624 tokens; latency median 1.8 s, max 13.0 s; asked 14:36:08-14:36:32 local; q04 missed: top 5 were all `policy-utdbp3096.pdf`, so no-answer |
 
@@ -127,6 +128,7 @@ code is never on this list; coach pieces Claude wrote while coach mode was pause
 
 | Date | Files | Tool | Reviewed by | Notes |
 |---|---|---|---|---|
+| 2026-12-01 | `ingestion_table_extraction.py`, `ingestion_structure_analysis.py`, `ingestion_strategy.py` (new); `TableSafeChunker` and `table_caption` in `ingestion_chunking.py`; `ingestion_pipeline.py` (strategy, analyzer); artifact repository (3 columns, `chunk_type`, `get_document_strategies`, `list_kb_chunks(None)`); `chunking_strategy` in Erynn's `ingestion_config_manager.py`; `chunk_type` in `indexing_vector_index.py`, `retrieval_retriever.py` (`ALL_CHUNKERS` default), `agent_answer.sources_for`; `/search` chunker and `_with_strategies` in `api_app.py`; Documents-page strategy table; `seed_corpus.py --strategy`, `run_eval.py` (`--tag/--repeat/--ids/--pause`, pass rates), `index_stats.py`; `pdf_fixtures.build_layout_pdf`; 3 new test files + test additions; `.env.example`; `docs/TABLE_CHALLENGE.md` | Claude Code | Ethan (to review), Erynn (her config) | F8, F9 |
 | 2026-12-01 | `backend/app/evaluation/evaluation_judge.py`; `POST /evaluate/answer` in `api_app.py`; `judge_thinking` in `agent_config.py`, `.env.example`; `ApiClient.evaluate_answer`, the Judge section on the Ask page; `scripts/run_eval.py` (`--judge`, `--label`, context recall, per-tag summary, new table columns); `test_evaluation_judge.py`, `test_api_evaluate.py`, config, UI and eval test additions | Claude Code | Ethan (to review; approve the judge prompt) | F11 |
 | 2026-12-01 | `data/eval/eval_set.jsonl` (q09-q15, `tags`, `certified`); `test_eval_set_file_is_valid` in `scripts/tests/test_run_eval.py`; MANIFEST URL check; SPEC re-plan; AGENTS.md coach-mode paragraph (ended); this file | Claude Code | Ethan; PMs or sponsor (questions) | Phase 0 |
 | 2026-10-27 | `DELETE /kbs/{kb_id}/documents/{document_id}` and cleanup in `api_app.py`; `delete_document` in the status repository (Erynn's); `document_busy` in the error model and `api_errors.py`; `ApiClient.delete_document`, `document_busy` text and the Delete section on Documents; `test_api_delete_document.py` and UI test additions | Claude Code | Ethan (to review), Erynn (her repository and error model) | Delete document |
@@ -136,14 +138,11 @@ code is never on this list; coach pieces Claude wrote while coach mode was pause
 | 2026-10-22 | 504 retry (`agent_gemini.py`); thinking and timeout config (`agent_config.py`); `thinking` in `answer_question`, **`route()`** and `/ask`; `.env.example`; tests in 6 agent/API test files; SPEC and ROUTER_EXPLAINED edits | Claude Code | Ethan (to review) | F4 reliability follow-up |
 | 2026-10-22 | **`route()`** and the rest of `agent_router.py`; per-call `thinking` in `agent_llm.py` and `agent_gemini.py`; `FakeLlm.thinking_levels`; router, Gemini, LLM and `/ask` tests; `docs/ROUTER_EXPLAINED.md`; MANIFEST rows; AGENTS.md and SPEC edits | Claude Code | Ethan (after Oct 27; may rewrite `route()`) | F4 routing, coach piece built while paused |
 | 2026-10-20 | `backend/app/agent/` (`agent_llm`, `agent_gemini`, `agent_config`, `agent_answer`, the `agent_router` interface); `config/kb_descriptions.json`; `POST /ask` and agent wiring in `api_app.py`; `Retry-After` and 501/503 in `api_errors.py`; `llm_unavailable`; agent and `/ask` tests; requirements LLM group; `.env.example` | Claude Code | Ethan (to review) | F4 plumbing |
-| 2026-10-20 | `test_retrieval_merge.py`: `TestMergeArgumentValidation`, decorator cleanup, docstring (not the checks in `merge_ranked_lists`, which Ethan wrote) | Claude Code | Ethan (to review) | F3 RRF follow-up |
-| 2026-10-20 | `test_api_search.py`: real-merge and patched not-implemented tests (not the `merge_ranked_lists` body, which Ethan wrote) | Claude Code | Ethan (to review) | F3 RRF |
+| 2026-10-20 | `test_retrieval_merge.py` (`TestMergeArgumentValidation`, decorator cleanup, docstring) and `test_api_search.py` real-merge and not-implemented tests (not the `merge_ranked_lists` body or checks, which Ethan wrote) | Claude Code | Ethan (to review) | F3 RRF and follow-up |
 | 2026-10-20 | `backend/app/retrieval/` (config, retriever, the merge interface only); `POST /search`; Chroma `document_ids` filter; `list_success_document_ids`, `get_chunk_hits`; `not_implemented`; retrieval and `/search` tests | Claude Code | Ethan (to review) | F3 |
 | 2026-10-20 | `backend/app/indexing/` (four modules); indexing step in `ingestion_pipeline.py`; `list_kb_chunks`; worker `on_finished`; `indexing_failure`; F2 wiring in `api_app.py`; indexing tests and F2 test additions; requirements indexing group | Claude Code | Ethan (to review) | F2 |
 | 2026-10-20 | `backend/app/api/` (`api_app`, `api_errors`, `api_uploads`); API and inventory tests; `list_documents` and counts in the status repository and service; upload service ID helpers; `not_found`; `ruff.toml`; Ruff fixes; KB defaults; requirements | Claude Code | Ethan (to review) | F1 |
 | 2026-10-20 | `AGENTS.md`, `CLAUDE.md`, `docs/SPEC.md`, `docs/PROGRESS.md`, `/decide` and `/finish-feature` skills, `.gitignore` additions, `data/corpus/MANIFEST.md` | Claude Code | Ethan | Docs and config only |
-| 2026-10-15 | `ingestion_chunking.py`, `ingestion_artifact_repository.py`, `ingestion_pipeline.py`, worker wiring, tests (`4feb83c`) | Claude Code (inferred) | Ethan | To confirm |
-| 2026-10-15 | `kb_id` in metadata contract, status repository, upload service, config, stage contracts, tests (`2e44595`) | Claude Code (inferred) | Ethan | To confirm |
-| 2026-10-15 | CLAUDE.md, skills, task list, decision log (`2649814`) | Claude Code (inferred) | Ethan | Replaced by this setup |
+| 2026-10-15 | `ingestion_chunking.py`, `ingestion_artifact_repository.py`, `ingestion_pipeline.py`, worker wiring, tests (`4feb83c`); `kb_id` in metadata contract, status repository, upload service, config, stage contracts, tests (`2e44595`); CLAUDE.md, skills, task list, decision log (`2649814`, replaced by this setup) | Claude Code (inferred) | Ethan | To confirm |
 | 2026-10-14 | `ingestion_text_extraction.py`, `pdf_fixtures.py`, extraction tests, SQLite test fix (`ee39d42`, `2faa164`) | Claude Code (inferred) | Ethan | To confirm |
 | 2026-10-10 to 10-14 | Tasks 1-3 modules and tests (`294b052`, `f10217f`, `07ddd77`) | AI agent, per `294b052` | Erynn | Erynn to confirm how much |

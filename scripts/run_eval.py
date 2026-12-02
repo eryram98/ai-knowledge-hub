@@ -64,11 +64,12 @@ def is_on_topic(item):
     return bool(expected_kbs(item))
 
 
-def select_items(items, tag=None, repeat=1):
-    """The questions to ask, in order: only those with tag (if given), each repeated `repeat` times in a row."""
+def select_items(items, tag=None, repeat=1, ids=None):
+    """The questions to ask, in order: only those with tag and in ids (if given), each repeated `repeat` times."""
     if repeat < 1:
         raise ValueError("repeat must be at least 1")
-    chosen = [item for item in items if tag is None or tag in item.get("tags", [])]
+    chosen = [item for item in items if (tag is None or tag in item.get("tags", []))
+              and (not ids or item["id"] in ids)]
     return [item for item in chosen for _run in range(repeat)]
 
 
@@ -141,10 +142,16 @@ def judge_one(client, item, response, clock=time.monotonic):
     }
 
 
-def evaluate(client, items, clock=time.monotonic, out=print, now=datetime.now, judge=False):
-    """Ask every question once (and judge each on-topic answer if judge). Errors are recorded, not raised."""
+def evaluate(client, items, clock=time.monotonic, out=print, now=datetime.now, judge=False, pause_seconds=0.0,
+             sleep=time.sleep):
+    """Ask every question once (and judge each on-topic answer if judge). Errors are recorded, not raised.
+
+    pause_seconds waits between questions, to stay under the free tier's requests-per-minute limit.
+    """
     results = []
-    for item in items:
+    for index, item in enumerate(items):
+        if index and pause_seconds > 0:
+            sleep(pause_seconds)
         started = clock()
         result = {"id": item["id"], "question": item["question"], "expected_kb": item["expected_kb"],
                   "expected_source": item.get("expected_source"), "tags": item.get("tags", []), "error": None,
@@ -379,13 +386,19 @@ def main(argv=None):
     parser.add_argument("--tag", help="only the questions with this tag, for example table")
     parser.add_argument("--repeat", type=int, default=1,
                         help="ask each question this many times and report its pass rate (default 1)")
+    parser.add_argument("--ids", help="only these question ids, comma-separated (for example to re-ask the "
+                                      "questions a rate limit broke)")
+    parser.add_argument("--pause", type=float, default=0.0,
+                        help="seconds to wait between questions (free-tier rate limit; default 0)")
     args = parser.parse_args(argv)
     if args.repeat < 1:
         parser.error("--repeat must be at least 1")
+    ids = {part.strip() for part in (args.ids or "").split(",") if part.strip()}
 
-    items = select_items(load_eval_set(args.eval_set), tag=args.tag, repeat=args.repeat)
+    items = select_items(load_eval_set(args.eval_set), tag=args.tag, repeat=args.repeat, ids=ids)
     if not items:
-        print("No questions with tag {0!r}.".format(args.tag))
+        print("No questions match{0}{1}.".format(" tag {0!r}".format(args.tag) if args.tag else "",
+                                                 " ids {0}".format(", ".join(sorted(ids))) if ids else ""))
         return 1
     client = ApiClient(args.api_url)
     try:
@@ -404,7 +417,7 @@ def main(argv=None):
         print("Cancelled; no LLM calls were made.")
         return 1
 
-    results = evaluate(client, items, judge=args.judge)
+    results = evaluate(client, items, judge=args.judge, pause_seconds=args.pause)
     summary = summarize(results, judge=args.judge)
     commit = git_commit_label()
     print("")

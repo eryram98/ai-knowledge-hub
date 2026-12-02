@@ -221,6 +221,13 @@ class TagRepeatAndPassTest(unittest.TestCase):
         self.assertIn("2/3", table)
         self.assertIn("Passed runs", table)
 
+    def test_ids_select_questions_and_pause_waits_between_them(self):
+        self.assertEqual(["q1", "q3"], [i["id"] for i in run_eval.select_items([SINGLE, BOTH, OFF], ids={"q1", "q3"})])
+        client = EvaluateTest.Client([response(["hw"], ["a.pdf"]), response([])])
+        pauses = []
+        run_eval.evaluate(client, [SINGLE, OFF], out=lambda _l: None, pause_seconds=4.0, sleep=pauses.append)
+        self.assertEqual([4.0], pauses)  # between questions only, not before the first
+
     def test_single_runs_show_no_per_question_rates(self):
         client = EvaluateTest.Client([response(["hw"], ["a.pdf"])])
         summary = run_eval.summarize(run_eval.evaluate(client, [SINGLE], out=lambda _l: None))
@@ -241,7 +248,7 @@ class TagRepeatAndPassTest(unittest.TestCase):
                 self.assertEqual(1, run_eval.main(["--eval-set", path, "--tag", "nothing"]))
         self.assertIn("2 question run(s) (1 each x2) through POST /ask and POST /evaluate/answer: 6 LLM calls",
                       lines[0])
-        self.assertIn("No questions with tag 'nothing'.", lines)
+        self.assertIn("No questions match tag 'nothing'.", lines)
         client.ask.assert_not_called()
 
 
