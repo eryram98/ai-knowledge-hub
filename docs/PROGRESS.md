@@ -7,11 +7,11 @@ it unless you need that detail, and then Grep it.
 ## Now
 
 - **Branch:** `ethan/f7-rerank`, local-only, from `main` (`510b1ea`, F8/F9 merged as PR #14).
-- **Current feature:** F7 re-ranking (Phase 3). Plan: `retrieval/retrieval_reranker.py` (new: `Reranker`, `CrossEncoderReranker` loaded lazily once like the embedder, `rank_candidates` with an RRF fallback if the model fails); `RERANK_ENABLED`/`RERANK_CANDIDATES` in `retrieval_config.py` and `.env.example`; `/ask` and `/search` in `api_app.py`; `rrf_rank`/`rerank_score` in `agent_answer.sources_for` (prompt untouched); Ask page "RRF #13 → #1"; `run_eval.py` records re-rank info and warms up with one `/search`. Risks: tests must never load the real model (fake reranker, test helper turns re-ranking off); first query pays the model load; the eval needs ~146 Gemini calls (ask first).
+- **Current feature:** none. F7 re-ranking done (2026-12-01, Ethan approved 146 calls): q04 now answered 3/3 (table chunk RRF #13 → #9), hit@5 14/14 → 12/14 (q04, q07: expected document at #9-#10), +1.0-1.1 s per query; detail in `docs/TABLE_CHALLENGE.md` ("Re-ranking (F7)"). Dev DB unchanged (still `table_aware`).
 - **Next (final demo 2026-12-08):** Ethan pushes `ethan/f7-rerank` and opens the PR; Phase 4 F12, KB enable/disable, F13; Phase 5 demo hardening. Backup video still not recorded.
 - **Waiting on people:** PMs or sponsor to certify `q01`-`q15` (all `certified: false`); someone to confirm the blank MANIFEST URLs.
 - **Ethan by hand:** your `.env` line 11 points at the deleted `docs/decisions.md`.
-- **Live risks:** Gemini latency varies (1-79 s per `/ask`; warm up first); free-tier quota (each `/ask` is 2 calls; back-to-back eval runs hit the rate limit, use `--pause 8`); q04 still no-answer until F7. Final demo 2026-12-08. Old countdown: archive.
+- **Live risks:** Gemini latency varies (1-79 s per `/ask`; warm up first); free-tier quota (each `/ask` is 2 calls; back-to-back eval runs hit the rate limit, use `--pause 8`); the first query after a start loads the cross-encoder (2-12 s; Phase 5 warm-up). Final demo 2026-12-08. Old countdown: archive.
 
 ## Features
 
@@ -30,7 +30,7 @@ it unless you need that detail, and then Grep it.
 | F11 | Certified questions and Judge Agent | Done (questions not certified yet) | `ethan/f11-judge` | `1fbf6df` + docs commit |
 | F8 | Table Challenge (Claude built; coach mode ended) | Done | `ethan/f8-tables` | `0255bda` + this commit |
 | F9 | Strategy recommendation (Claude built) | Done | `ethan/f8-tables` | `0255bda` + this commit |
-| F7 | Re-ranking (Claude builds) | Phase 3 | | |
+| F7 | Re-ranking (Claude built) | Done | `ethan/f7-rerank` | `507ec43` + this commit |
 | F12 | Token and cost visibility, KB enable/disable | Phase 4 | | |
 | F13 | Provenance and one freshness indicator | Phase 4 | | |
 | - | Demo hardening (script, ARCHITECTURE.md with MCP design, warm-up, FINAL eval) | Phase 5 | | |
@@ -48,6 +48,7 @@ Earlier work (tasks 1-3 by Erynn, extraction, chunking, kb_id) and the old task-
 - **F11 (Ethan, 2026-12-01):** Judge Agent = one Gemini call per answer scoring Faithfulness and Answer Relevancy 1-5 with a one-line reason, JSON; hit@5 and context recall computed without an LLM. Rejected: RAGAS (heavy, many LLM calls per question).
 - **F12 (Ethan, 2026-12-01):** one SQLite query log row per `/ask` (kb_ids, tokens in/out per call, latency, estimated cost from per-model prices in config); ingestion token cost shown as 0 (local embeddings).
 - **F13 (Ethan, 2026-12-01):** provenance = document, page, KB, source URL from MANIFEST, ingested-at; freshness = age since ingestion, stale past a configurable number of days.
+- **F7 build (Claude, 2026-12-01):** cross-encoder sees the chunk text only (no document name); model loads once on first use like the embedder (warm-up is Phase 5); `/search` keeps `merged` = RRF (all candidates) and adds `reranked` + a per-request `rerank` override; RRF keeps max(top_n, `RERANK_CANDIDATES`); a model failure is logged and falls back to RRF order (`rerank.error`, canonical body); raw logit scores shown; hit@5 and the pass rule left unchanged after seeing the results (hit@10 reported as a diagnostic only).
 - **F8 build (Claude, 2026-12-01):** pdfplumber 0.11.10 (0.11.11 under two weeks old); table chunk limit = the text chunk size (1000); header = row 0 + following rows with a blank first cell (max 4), merged cells spread by x-position; cross-page merge when a table ends in the bottom quarter and the next starts in the top quarter (header-only part mapped by x, else same column count); caption adds the document's own "Table N." title; a boxed list (most rows one filled cell) stays text.
 - **Retrieval across strategies (Claude, 2026-12-01):** `Retriever` and `/search` default to `chunker=None` = every document's own chunks (a document is processed once, with one strategy), so `/ask` sees both strategies; an explicit `chunker` still narrows. `chunk_type` on hits and `/ask` sources.
 - **F9 rules (Claude, 2026-12-01):** non-PDF or no tables → baseline; table text ≥ 15% or ≥ 3 tables → table_aware; tables + avg line < 45 chars → table_aware; else baseline. Baseline PDFs still get pdfplumber table detection so advice doesn't depend on the applied strategy; an analyzer failure is recorded, never fails the document. Thresholds set on this corpus.
@@ -83,18 +84,15 @@ Earlier work (tasks 1-3 by Erynn, extraction, chunking, kb_id) and the old task-
 - `AskApiTestCase` reads `.env`; setting the thinking variables (now also `GEMINI_JUDGE_THINKING`) there would break its assertions.
 - With 3 or more KBs, the router fallback would exceed the 2-KB cap and `/ask` would return 500.
 - `merge_ranked_lists` accepts a NaN or infinite `k` (not reachable from `/search`).
-- The RPi 5 product brief (52.9 MB) is over the 25 MB limit, so it isn't indexed.
 - The API never closes its Chroma client, so the Chroma directory can't be deleted while it runs.
 - `test_task1_ingestion_core.py` has `# ... existing code ...` markers and one test (since `294b052`).
-- The in-memory queue isn't durable: an interrupted document must be re-uploaded.
-- The upload size cap is per request (about 501 MB by default); the per-file limit applies while copying.
+- The in-memory queue isn't durable: an interrupted document must be re-uploaded. The upload size cap is per request (about 501 MB by default); the per-file limit applies while copying.
 - The global Python has drifted from the pins (always use `.venv\Scripts\python`). Module headers say "Python 3.6 compatible" and `.idea/misc.xml` points at 3.6; fix headers when touching files.
 - UI: the KB table on Documents refreshes only on a full rerun; the status table refreshes every 2 s while needed.
-- UI: `ui/ui_messages.py` copies the error codes, so a new code needs a line there (otherwise the API's message shows).
-- UI: `.streamlit/config.toml` is read only when Streamlit starts from the repo root, and its 25 MB must match `INGESTION_MAX_FILE_SIZE_MB`.
-- q04 (approvers table in `Process_UserData.pdf`) still gets the no-answer reply with `table_aware` (3/3): its table chunk is vector #1 but not in BM25's top 20, so RRF puts it at #13, outside the top 10 the model sees. Hit@5 counts it (the document's text chunk is #2). F7 should lift it; demo step 5 depends on that.
+- UI: `ui/ui_messages.py` copies the error codes, so a new code needs a line there (otherwise the API's message shows). `.streamlit/config.toml` is read only when Streamlit starts from the repo root, and its 25 MB must match `INGESTION_MAX_FILE_SIZE_MB`.
+- Re-ranking lowers hit@5 to 12/14: the cross-encoder ranks `policy-utdbp3096.pdf` prose above q04's table chunk (#9) and q07's Pico W chunks (#9, #10). Both are among the 10 the model sees and both are answered, but hit@5 and the pass rule count them as misses. Re-ranking adds about 0.7 s (it_policies) to 1.0-1.8 s (hw_datasheets, longer chunks) per query on CPU.
 - The judge is not consistent: it scored q04's identical decline relevancy 5 once and 1 twice (2026-12-01). The judge prompt is still unapproved. Old DB copies in `backend/instance_backup/` predate the F8 columns and won't open with the new code.
-- Latency by time of day: `/ask` 29-79 s at about 11:30 and 1.4-2.0 s at 14:36 on 2026-10-22; on 2026-12-01 at 17:14 the first `/ask` took 110 s, then median 2.3 s with some 18-26 s. Cause unconfirmed.
+- Latency by time of day: `/ask` 29-79 s at about 11:30 and 1.4-2.0 s at 14:36 on 2026-10-22 (the 8-question run, row in the archive); on 2026-12-01 at 17:14 the first `/ask` took 110 s, then median 2.3 s with some 18-26 s. Cause unconfirmed.
 - `/ask` snippets can start mid-word (overlapping chunks); cosmetic.
 - Expected test noise: pypdf "invalid pdf header"/"EOF marker" lines and Streamlit "missing ScriptRunContext" warnings.
 
@@ -111,15 +109,17 @@ For Ethan:
 6. Confirm the AI-written code list; pre-2026-10-20 entries are inferred from commits.
 7. Still open: PR review and CI with Erynn, `httpx` vs `httpx2`, retiring the unused stage contracts.
 8. Who certifies `q01`-`q15`, and by when? *Rec:* Benson and Nityanand check each against the page listed in the archive's 2026-12-01 entry by Dec 4, before the BASELINE row is quoted as certified. q11's sources disagree (Pico W datasheet: available until at least January 2028; product guide: production lifetime January 2036); *Rec:* the certifier picks, and the expected answer names both.
+9. F7 trade-off: re-ranking answers q04 (3/3) but lowers hit@5 to 12/14. *Rec:* keep `RERANK_ENABLED=true` (sponsor minimum, fixes the demo's table question), keep hit@5 as defined, and quote hit@10 beside it in the slides; don't tune the metric after seeing results.
 
 ## Evaluation numbers
 
 | Date | Commit | Eval set size | Routing accuracy | Hit@5 | Context recall | Faithfulness | Answer relevancy | Notes |
 |---|---|---|---|---|---|---|---|---|
+| 2026-12-01 | 507ec43-dirty | 15 | 100% (15/15) | 86% (12/14) | 0.89 | 5.00 (n=14) | 5.00 (n=14) | **RERANK-ON** (F7: cross-encoder over the RRF top 20, top 10 to the model; `table_aware` chunks): **q04 answered for the first time, 3/3** ("the UTD Attorney is the authorized approver [9]"; its table chunk RRF #13 → #9), but hit@5 counts it MISS (expected document now #9) and q07 too (Pico W chunk #9-#10; both parts still answered); hit@10 14/14; passed 13/15; table questions hit@5 12/15 and passed 12/15 over 3 runs (q04 0/3 on hit@5 only); re-rank latency median 1,097 ms (max 1,828; table runs 1,029), `/ask` median 1.4 → 2.4 s; 58186 tokens (12946 judge); `--pause 8`, no errors. "-dirty" was only the OFF run's PROGRESS row. Detail: `docs/TABLE_CHALLENGE.md` |
+| 2026-12-01 | 507ec43 | 15 | 100% (15/15) | 100% (14/14) | 1.00 | 5.00 (n=14) | 4.86 (n=14) | **RERANK-OFF** (same code, `RERANK_ENABLED=false`; reproduces TABLE_AWARE): q04 no-answer 3/3 (relevancy 3, 1, 5); hit@10 14/14; passed 14/15; table questions hit@5 15/15, passed 12/15 over 3 runs; 62920 tokens (16610 judge); latency median 1.4 s, max 17.8 s (q06, Gemini); `--pause 8`, no errors |
 | 2026-12-01 | 0255bda + eval-script options | 15 | 100% (15/15) | **100% (14/14)** | **1.00** | 5.00 (n=14) | 5.00 (n=14) | **TABLE_AWARE** (pdfplumber tables as Markdown chunks; 207 chunks, 18 table chunks; Chroma 1,159,496 B unchanged, SQLite -2.8%); table questions hit@5 5/5, and 15/15 over 3 runs each; table pass rate 12/15 (q04 0/3: document in top 5 but its table chunk is RRF #13, so no-answer; F7 target); 62773 tokens (16402 judge); latency median 1.4 s; `--pause 8`, no errors. Detail: `docs/TABLE_CHALLENGE.md` |
 | 2026-12-01 | 0255bda | 15 | 100% (15/15) | 93% (13/14) | 0.93 | 5.00 (n=14) | 5.00 (n=14) | **BASELINE rerun** on this branch (`--strategy baseline`; 204 chunks, 0 table chunks); table questions hit@5 4/5, 12/15 over 3 runs; table pass rate 11/15 (q04 0/3 MISS, q11 2/3 a no-answer); q06/q07 judge and q15 `/ask` hit the rate limit and were re-asked once with `--ids --pause 10` (raw first pass: 14/15, 12/14, n=11); 67144 tokens incl. retry |
 | 2026-12-01 | 1fbf6df | 15 | 100% (15/15) | 93% (13/14) | 0.93 | 4.92 (n=13) | 4.62 (n=13) | **BASELINE**; table questions hit@5 80% (4/5); 65653 tokens (15890 judge); latency median 2.3 s, max 110.0 s; asked 17:13:47-17:17:45 local; 1 judge error(s): q06 `llm_unavailable` after the retries (its hit@5 counts); q04 MISS again: no-answer, judge relevancy 1; q11 faith 4 rel 4: the answer cited the Pico W datasheet's "at least January 2028", not the guide's January 2036; q01 took 110 s (cold start). "-dirty" was only Ethan's uncommitted FINAL_PLAN.md edit |
-| 2026-10-22 | 0ec3924-dirty | 8 | 100% (8/8) | 86% (6/7) | not measured | not run | not run | 24624 tokens; latency median 1.8 s, max 13.0 s; asked 14:36:08-14:36:32 local; q04 missed: top 5 were all `policy-utdbp3096.pdf`, so no-answer |
 
 ## AI-written code
 
@@ -128,6 +128,7 @@ code is never on this list; coach pieces Claude wrote while coach mode was pause
 
 | Date | Files | Tool | Reviewed by | Notes |
 |---|---|---|---|---|
+| 2026-12-01 | `retrieval/retrieval_reranker.py` (new); `RERANK_*` in `retrieval_config.py`; re-ranking in `/ask` and `/search` (`api_app.py`); `rrf_rank`/`rerank_score` in `agent_answer.sources_for`; Ask-page rank labels and note; `ApiClient.search`; `run_eval.py` (re-rank fields, `warm_up`); `retrieval_fakes.py`, `test_api_rerank.py`, `test_retrieval_reranker.py`, `test_retrieval_reranker_model.py` + test additions; `.env.example`; TABLE_CHALLENGE "Re-ranking (F7)" | Claude Code | Ethan (to review) | F7 |
 | 2026-12-01 | `ingestion_table_extraction.py`, `ingestion_structure_analysis.py`, `ingestion_strategy.py` (new); `TableSafeChunker` and `table_caption` in `ingestion_chunking.py`; `ingestion_pipeline.py` (strategy, analyzer); artifact repository (3 columns, `chunk_type`, `get_document_strategies`, `list_kb_chunks(None)`); `chunking_strategy` in Erynn's `ingestion_config_manager.py`; `chunk_type` in `indexing_vector_index.py`, `retrieval_retriever.py` (`ALL_CHUNKERS` default), `agent_answer.sources_for`; `/search` chunker and `_with_strategies` in `api_app.py`; Documents-page strategy table; `seed_corpus.py --strategy`, `run_eval.py` (`--tag/--repeat/--ids/--pause`, pass rates), `index_stats.py`; `pdf_fixtures.build_layout_pdf`; 3 new test files + test additions; `.env.example`; `docs/TABLE_CHALLENGE.md` | Claude Code | Ethan (to review), Erynn (her config) | F8, F9 |
 | 2026-12-01 | `backend/app/evaluation/evaluation_judge.py`; `POST /evaluate/answer` in `api_app.py`; `judge_thinking` in `agent_config.py`, `.env.example`; `ApiClient.evaluate_answer`, the Judge section on the Ask page; `scripts/run_eval.py` (`--judge`, `--label`, context recall, per-tag summary, new table columns); `test_evaluation_judge.py`, `test_api_evaluate.py`, config, UI and eval test additions | Claude Code | Ethan (to review; approve the judge prompt) | F11 |
 | 2026-12-01 | `data/eval/eval_set.jsonl` (q09-q15, `tags`, `certified`); `test_eval_set_file_is_valid` in `scripts/tests/test_run_eval.py`; MANIFEST URL check; SPEC re-plan; AGENTS.md coach-mode paragraph (ended); this file | Claude Code | Ethan; PMs or sponsor (questions) | Phase 0 |
