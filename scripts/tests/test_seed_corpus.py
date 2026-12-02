@@ -174,6 +174,36 @@ class MainRefusalTest(unittest.TestCase):
             self.assertEqual(1, seed_corpus.main(["--yes"]))
         wipe.assert_not_called()
 
+    def test_strategy_cannot_be_combined_with_no_wipe(self):
+        with tempfile.TemporaryDirectory() as root:
+            touch(os.path.join(root, "kb", "a.pdf"))
+            with mock.patch.object(demo_common, "CORPUS_DIR", root), \
+                    mock.patch.object(seed_corpus, "seed") as seed:
+                self.assertEqual(1, seed_corpus.main(["--no-wipe", "--strategy", "baseline"]))
+        seed.assert_not_called()
+
+    def test_strategy_is_passed_to_the_api_it_starts(self):
+        with tempfile.TemporaryDirectory() as root:
+            touch(os.path.join(root, "kb", "a.pdf"))
+            process = mock.Mock()
+            with mock.patch.object(demo_common, "CORPUS_DIR", root), \
+                    mock.patch.object(seed_corpus, "api_is_up", return_value=False), \
+                    mock.patch.object(seed_corpus, "wipe_instance", return_value=[]), \
+                    mock.patch.object(seed_corpus, "start_api", return_value=process) as start, \
+                    mock.patch.object(seed_corpus, "wait_for_api"), \
+                    mock.patch.object(seed_corpus, "seed", return_value=[]):
+                self.assertEqual(0, seed_corpus.main(["--yes", "--strategy", "baseline"]))
+                self.assertEqual(0, seed_corpus.main(["--yes"]))
+        self.assertEqual("baseline", start.call_args_list[0].kwargs["strategy"])
+        self.assertIsNone(start.call_args_list[1].kwargs["strategy"])  # no flag: the API's own default
+        process.terminate.assert_called()
+
+    def test_api_environment_sets_the_strategy_only_when_given(self):
+        base = {"PATH": "x", "INGESTION_CHUNKING_STRATEGY": "table_aware"}
+        self.assertEqual("baseline", seed_corpus.api_environment("baseline", base)["INGESTION_CHUNKING_STRATEGY"])
+        self.assertEqual(base, seed_corpus.api_environment(None, base))
+        self.assertEqual("table_aware", base["INGESTION_CHUNKING_STRATEGY"])  # the caller's dict is untouched
+
     def test_api_is_up_treats_an_error_response_as_up_and_a_refused_connection_as_down(self):
         class Client:
             def __init__(self, error):

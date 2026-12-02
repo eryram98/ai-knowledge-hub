@@ -18,7 +18,7 @@ for path in (APP_DIR, CURRENT_DIR):
 from fastapi.testclient import TestClient
 
 from indexing_fakes import FakeEmbedder, ephemeral_vector_index
-from pdf_fixtures import HAS_PYPDF, build_pdf
+from pdf_fixtures import HAS_PDFPLUMBER, HAS_PYPDF, build_layout_pdf, build_pdf, table_item, text_item
 
 from api.api_app import create_app
 from ingestion.ingestion_config_manager import IngestionConfig
@@ -40,6 +40,7 @@ def make_config():
     config.allowed_extensions = (".pdf", ".txt", ".md")
     config.max_file_size_mb = 1
     config.max_files_per_batch = 4
+    config.chunking_strategy = "table_aware"
     return config
 
 
@@ -165,6 +166,54 @@ class TestUploadEndToEnd(ApiTestCase):
         self.assertEqual(status["ingestion_status"], "failed")
         self.assertEqual(status["failure_code"], "empty_content")
         self.assertTrue(status["failure_reason"])
+
+
+STRATEGY_FIELDS = ("chunking_strategy", "recommended_strategy", "recommendation_reason", "structure",
+                   "chunk_count", "table_chunk_count")
+TABLE_PDF_PAGES = [[
+    text_item(72, "Who approves a request for a user's data."),
+    table_item(130, [["Purpose", "Approver"], ["Criminal investigation", "UTD Attorney"], ["HR", "VP HR"]]),
+]]
+
+
+@unittest.skipUnless(HAS_PYPDF and HAS_PDFPLUMBER, "pypdf and pdfplumber needed")
+class TestStrategyFields(ApiTestCase):
+    """F8 and F9: GET /documents and GET /documents/{id} show the applied and the recommended strategy."""
+
+    def test_processed_documents_show_strategy_recommendation_and_counts(self):
+        with self.client() as client:
+            body = self.upload(client, [("approvals.pdf", build_layout_pdf(TABLE_PDF_PAGES)),
+                                        ("policy.txt", TXT)]).json()
+            ids = {f["metadata"]["original_filename"]: f["document_id"] for f in body["files"]}
+            self.wait_for_terminal(client, ids.values())
+            one = self.call(client, "GET", "/documents/{0}".format(ids["approvals.pdf"])).json()
+            listed = {d["document_id"]: d for d in self.call(client, "GET", "/documents").json()["documents"]}
+
+        self.assertEqual(one["chunking_strategy"], "table_aware")
+        self.assertEqual(one["recommended_strategy"], "table_aware")
+        self.assertTrue(one["recommendation_reason"].startswith("1 table holds"))
+        self.assertEqual(set(one["structure"]), {"page_count", "table_count", "table_char_share",
+                                                 "heading_density", "avg_line_length"})
+        self.assertEqual((one["structure"]["page_count"], one["structure"]["table_count"]), (1, 1))
+        self.assertEqual(one["table_chunk_count"], 1)
+        self.assertGreaterEqual(one["chunk_count"], 2)
+        self.assertIn("history", one)
+        for field in STRATEGY_FIELDS:
+            self.assertEqual(listed[ids["approvals.pdf"]][field], one[field], field)
+        txt = listed[ids["policy.txt"]]
+        self.assertEqual((txt["chunking_strategy"], txt["recommended_strategy"], txt["table_chunk_count"]),
+                         ("table_aware", "baseline", 0))
+        self.assertIsNone(txt["structure"]["page_count"])
+
+    def test_unprocessed_document_has_null_strategy_fields(self):
+        client = self.client()  # no lifespan: the worker never runs, the upload stays queued
+        document_id = self.upload(client, [("policy.txt", TXT)]).json()["files"][0]["document_id"]
+        one = self.call(client, "GET", "/documents/{0}".format(document_id)).json()
+        listed = self.call(client, "GET", "/documents").json()["documents"][0]
+        for document in (one, listed):
+            self.assertEqual(document["ingestion_status"], "queued")
+            self.assertEqual({field: document[field] for field in STRATEGY_FIELDS},
+                             dict.fromkeys(STRATEGY_FIELDS))
 
 
 class TestUploadRejections(ApiTestCase):
@@ -394,7 +443,7 @@ class TestIndexingWiring(ApiTestCase):
             document_id = body["files"][0]["document_id"]
             status = self.wait_for_terminal(client, [document_id])[document_id]
         self.assertEqual(status["ingestion_status"], "success")
-        chunker = "fixed-size-char-baseline"
+        chunker = None  # every chunker: the default strategy (F8) decides the name
         keyword_hits = self.app.state.keyword_index.query(KB_IDS[1], "gpio17", chunker, 5)
         self.assertTrue(keyword_hits)
         vector_hits = self.vector_index.query(KB_IDS[1], self.embedder.embed_query("gpio17 uart0"), chunker, 5)

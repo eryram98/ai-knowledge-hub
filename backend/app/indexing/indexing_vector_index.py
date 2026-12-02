@@ -82,7 +82,8 @@ class ChromaVectorIndex(object):
         metadatas = []
         for chunk in chunks:
             metadata = {"document_id": document_id, "kb_id": kb_id, "chunker": chunker,
-                        "chunk_index": chunk["chunk_index"]}
+                        "chunk_index": chunk["chunk_index"],
+                        "chunk_type": chunk.get("chunk_type") or "text"}
             # Chroma metadata can't hold None: TXT and MD chunks have no pages.
             for key in ("page_start", "page_end"):
                 if chunk.get(key) is not None:

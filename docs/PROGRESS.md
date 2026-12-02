@@ -6,8 +6,8 @@ it unless you need that detail, and then Grep it.
 
 ## Now
 
-- **Branch:** `ethan/f11-judge`, local-only, from `main` (`e5a85ba`, Phase 0 merged as PR #12).
-- **Current feature:** none. F11 Judge Agent done with the BASELINE row (2026-12-01, Ethan approved 43 calls); session details in the archive.
+- **Branch:** `ethan/f8-tables`, local-only, from `main` (`d1ea50f`, F11 merged as PR #13).
+- **Current feature:** Phase 2, F8 Table Challenge + F9 recommendation. Files: new `ingestion_table_extraction.py`, `ingestion_structure_analysis.py`, `ingestion_strategy.py`; `TableSafeChunker`; pipeline, artifact repository (3 columns), retriever default, `/documents` fields, Documents page, `seed_corpus.py --strategy`, `run_eval.py --tag/--repeat`, `index_stats.py`. Risks: pdfplumber is ~40 s per datasheet; header guessed from position; schema change needs the dev DB wiped (reseed); retrieval now searches every chunker.
 - **Next (final demo 2026-12-08):** Phase 2 F8 Table Challenge + F9 recommendation; Phase 3 F7 re-ranking; Phase 4 F12 usage and cost, KB enable/disable, F13 provenance and freshness; Phase 5 demo hardening. Backup video still not recorded.
 - **Waiting on people:** PMs or sponsor to certify `q01`-`q15` (all `certified: false`); someone to confirm the blank MANIFEST URLs.
 - **Ethan by hand:** your `.env` line 11 points at the deleted `docs/decisions.md`.

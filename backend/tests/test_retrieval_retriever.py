@@ -24,7 +24,7 @@ from retrieval.retrieval_retriever import BASELINE_CHUNKER, SOURCE_KEYWORD, SOUR
 KB_A = "hw_datasheets"
 KB_B = "it_policies"
 HIT_FIELDS = {"chunk_id", "rank", "score", "source", "text", "document_id", "original_filename",
-              "page_start", "page_end", "kb_id"}
+              "page_start", "page_end", "kb_id", "chunk_type"}
 
 
 class RetrievalTestCase(unittest.TestCase):
@@ -175,6 +175,53 @@ class TestRetriever(RetrievalTestCase):
         self.assertEqual([hit["document_id"] for hit in result[SOURCE_VECTOR]], [other])
         self.assertEqual([hit["document_id"] for hit in result[SOURCE_KEYWORD]], [other])
 
+    def test_default_searches_every_documents_own_chunks_whatever_the_strategy(self):
+        # F8: one KB can hold baseline and table-aware documents; /ask must see both.
+        baseline = self.add_document(KB_A, ["gpio17 pin"])
+        table_aware = self.add_document(KB_A, ["gpio17 table row"], chunker="table-aware")
+        result = self.retriever.retrieve(KB_A, "gpio17")
+        for source in (SOURCE_VECTOR, SOURCE_KEYWORD):
+            self.assertEqual({hit["document_id"] for hit in result[source]}, {baseline, table_aware}, source)
+        self.assertEqual(self.artifact_repository.list_kb_chunks(KB_A, None),
+                         [(make_chunk_id(baseline, BASELINE_CHUNKER, 0), "gpio17 pin"),
+                          (make_chunk_id(table_aware, "table-aware", 0), "gpio17 table row")])
+
+    def test_hits_carry_the_chunk_type(self):
+        document_id = self.add_document(KB_A, ["gpio17 pin"], chunker="table-aware")
+        self.artifact_repository.save_document_artifacts(
+            document_id, KB_A, "x", {}, "table-aware",
+            [{"chunk_id": make_chunk_id(document_id, "table-aware", 0), "chunk_index": 0, "text": "gpio17 pin",
+              "start": 0, "end": 10, "chunk_type": "table"}])
+        result = self.retriever.retrieve(KB_A, "gpio17")
+        self.assertEqual({hit["chunk_type"] for hit in result[SOURCE_VECTOR] + result[SOURCE_KEYWORD]}, {"table"})
+
+
+class TestDocumentStrategies(RetrievalTestCase):
+    """get_document_strategies (F8, F9): what GET /documents adds per document."""
+
+    def test_strategy_structure_and_chunk_counts(self):
+        document_id = self.add_document(KB_A, ["a", "b"])
+        chunks = [{"chunk_id": make_chunk_id(document_id, "table-aware", i), "chunk_index": i, "text": t,
+                   "start": 0, "end": 1, "chunk_type": kind}
+                  for i, (t, kind) in enumerate([("a", "text"), ("| x |", "table"), ("c", None)])]
+        structure = {"table_count": 1, "recommended_strategy": "table_aware", "reason": "1 table."}
+        self.artifact_repository.save_document_artifacts(document_id, KB_A, "a b", {}, "table-aware", chunks,
+                                                         chunking_strategy="table_aware", structure=structure)
+        info = self.artifact_repository.get_document_strategies([document_id, "doc-unknown"])
+        # The baseline add_document chunks are still there under their own chunker: 2 + 3.
+        self.assertEqual(info, {document_id: {"chunking_strategy": "table_aware", "structure": structure,
+                                              "chunk_count": 5, "table_chunk_count": 1}})
+        stored = self.artifact_repository.get_chunks(document_id, "table-aware")
+        self.assertEqual([chunk["chunk_type"] for chunk in stored], ["text", "table", "text"])
+        self.assertEqual(self.artifact_repository.get_full_text(document_id)["structure"], structure)
+
+    def test_old_callers_store_no_strategy(self):
+        document_id = self.add_document(KB_A, ["a"])
+        info = self.artifact_repository.get_document_strategies([document_id])[document_id]
+        self.assertEqual(info, {"chunking_strategy": None, "structure": None, "chunk_count": 1,
+                                "table_chunk_count": 0})
+        self.assertEqual(self.artifact_repository.get_document_strategies([]), {})
+
 
 class TestArtifactRepositoryRetrievalLookups(RetrievalTestCase):
     def test_list_success_document_ids(self):
@@ -194,7 +241,7 @@ class TestArtifactRepositoryRetrievalLookups(RetrievalTestCase):
         hits = self.artifact_repository.get_chunk_hits([good_id, failed_id, "missing", good_id])
         self.assertEqual(hits, {good_id: {
             "chunk_id": good_id, "text": "power", "document_id": good, "kb_id": KB_A,
-            "page_start": 2, "page_end": 3, "original_filename": "datasheet.pdf",
+            "page_start": 2, "page_end": 3, "chunk_type": "text", "original_filename": "datasheet.pdf",
         }})
         self.assertEqual(self.artifact_repository.get_chunk_hits([]), {})
 

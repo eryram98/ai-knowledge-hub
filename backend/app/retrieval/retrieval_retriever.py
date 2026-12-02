@@ -11,6 +11,8 @@ from retrieval.retrieval_config import DEFAULT_RETRIEVAL_TOP_K
 SOURCE_VECTOR = "vector"
 SOURCE_KEYWORD = "keyword"
 BASELINE_CHUNKER = FixedSizeCharChunker.name
+# chunker=None searches every document's own chunks, whatever strategy processed it (F8).
+ALL_CHUNKERS = None
 
 
 class Retriever(object):
@@ -19,7 +21,8 @@ class Retriever(object):
     A hit is a dict: chunk_id, rank (1-based, contiguous), score (cosine
     similarity for vector hits, the raw BM25 score for keyword hits), source
     ("vector" or "keyword"), text, document_id, original_filename,
-    page_start, page_end (None for TXT and MD), kb_id.
+    page_start, page_end (None for TXT and MD), kb_id, chunk_type ("text" or
+    "table", F8).
     """
 
     def __init__(self, embedder, vector_index, keyword_index, artifact_repository, top_k=DEFAULT_RETRIEVAL_TOP_K):
@@ -29,12 +32,17 @@ class Retriever(object):
         self.artifact_repository = artifact_repository
         self.top_k = top_k
 
-    def retrieve(self, kb_id, query, chunker=BASELINE_CHUNKER, top_k=None):
+    def retrieve(self, kb_id, query, chunker=ALL_CHUNKERS, top_k=None):
         """Return {"vector": [hits], "keyword": [hits]} for one KB."""
         return self.retrieve_many([kb_id], query, chunker=chunker, top_k=top_k)[kb_id]
 
-    def retrieve_many(self, kb_ids, query, chunker=BASELINE_CHUNKER, top_k=None):
-        """Return {kb_id: {"vector": [hits], "keyword": [hits]}}; the query is embedded once."""
+    def retrieve_many(self, kb_ids, query, chunker=ALL_CHUNKERS, top_k=None):
+        """Return {kb_id: {"vector": [hits], "keyword": [hits]}}; the query is embedded once.
+
+        chunker None (the default) searches each document's own chunks: a document
+        is processed once, with one strategy, so its chunks exist under one chunker
+        name. A chunker name searches only that chunker's chunks.
+        """
         top_k = self.top_k if top_k is None else top_k
         # embed_query adds the bge query instruction; passages never get it.
         query_vector = self.embedder.embed_query(query)
@@ -73,5 +81,6 @@ class Retriever(object):
                 "page_start": row["page_start"],
                 "page_end": row["page_end"],
                 "kb_id": kb_id,
+                "chunk_type": row.get("chunk_type") or "text",
             })
         return hits

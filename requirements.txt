@@ -4,6 +4,9 @@ uvicorn==0.54.0
 python-multipart==0.0.32
 pypdf>=4.0
 python-dotenv>=1.0
+# Table Challenge (F8): table detection for the table-aware PDF extractor
+# (0.11.11 was less than two weeks old on 2026-12-01)
+pdfplumber==0.11.10
 
 # Indexing (F2). PyPI's Windows torch wheels are CPU-only; on Linux install torch
 # from https://download.pytorch.org/whl/cpu first (docs/SPEC.md, section 2).

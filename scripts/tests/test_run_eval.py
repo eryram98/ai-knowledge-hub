@@ -178,6 +178,73 @@ class EvaluateTest(unittest.TestCase):
         self.assertEqual(1, run_eval.summarize(results)["errors"])
 
 
+class TagRepeatAndPassTest(unittest.TestCase):
+    """F8: --tag and --repeat, and the pass rate per question (the answer model is not deterministic)."""
+
+    def test_select_items_filters_by_tag_and_repeats_each_in_a_row(self):
+        self.assertEqual(["q1", "q1", "q1"], [i["id"] for i in run_eval.select_items([SINGLE, BOTH, OFF], "table", 3)])
+        self.assertEqual(["q1", "q2", "q3"], [i["id"] for i in run_eval.select_items([SINGLE, BOTH, OFF])])
+        self.assertEqual([], run_eval.select_items([SINGLE], "two_kb"))
+        with self.assertRaises(ValueError):
+            run_eval.select_items([SINGLE], repeat=0)
+        self.assertEqual(6, run_eval.estimate_llm_calls(run_eval.select_items([SINGLE, OFF], "table", 3)))
+
+    def result(self, **overrides):
+        base = {"error": None, "routing_correct": True, "hit": True, "no_answer": False,
+                "faithfulness": 5, "answer_relevancy": 4}
+        base.update(overrides)
+        return base
+
+    def test_pass_rules(self):
+        self.assertTrue(run_eval.passed(self.result()))
+        self.assertTrue(run_eval.passed(self.result(), judge=True))
+        self.assertFalse(run_eval.passed(self.result(no_answer=True)))
+        self.assertFalse(run_eval.passed(self.result(hit=False)))
+        self.assertFalse(run_eval.passed(self.result(routing_correct=False)))
+        self.assertFalse(run_eval.passed(self.result(error="llm_unavailable: busy")))
+        self.assertFalse(run_eval.passed(self.result(answer_relevancy=3), judge=True))
+        self.assertTrue(run_eval.passed(self.result(answer_relevancy=3)))  # scores ignored without the judge
+        self.assertFalse(run_eval.passed(self.result(faithfulness=None), judge=True))  # a judge error isn't a pass
+        self.assertTrue(run_eval.passed(self.result(hit=None, no_answer=True)))  # off topic routed to none
+
+    def test_repeated_runs_get_a_pass_rate_per_question(self):
+        no_answer = dict(response(["hw"], ["a.pdf"]), no_answer=True)
+        client = EvaluateTest.Client([response(["hw"], ["a.pdf"]), no_answer, response(["hw"], ["a.pdf"]),
+                                      response([])])
+        results = run_eval.evaluate(client, run_eval.select_items([SINGLE], repeat=3) + [OFF], out=lambda _l: None)
+        self.assertEqual([True, False, True, True], [r["passed"] for r in results])
+        summary = run_eval.summarize(results)
+        self.assertEqual({"q1": {"passes": 2, "runs": 3}, "q3": {"passes": 1, "runs": 1}}, summary["pass_rates"])
+        self.assertEqual(3, summary["passed"])
+        table = "\n".join(run_eval.summary_table(summary))
+        self.assertIn("q1 pass rate", table)
+        self.assertIn("2/3", table)
+        self.assertIn("Passed runs", table)
+
+    def test_single_runs_show_no_per_question_rates(self):
+        client = EvaluateTest.Client([response(["hw"], ["a.pdf"])])
+        summary = run_eval.summarize(run_eval.evaluate(client, [SINGLE], out=lambda _l: None))
+        self.assertNotIn("pass rate", "\n".join(run_eval.summary_table(summary)))
+
+    def test_main_prints_repeat_and_tag_in_the_plan(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "set.jsonl")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("\n".join(json.dumps(item) for item in (SINGLE, BOTH, OFF)))
+            client = mock.Mock()
+            lines = []
+            with mock.patch.object(run_eval, "ApiClient", return_value=client), \
+                    mock.patch("builtins.print", side_effect=lambda *a: lines.append(" ".join(map(str, a)))), \
+                    mock.patch("builtins.input", return_value="n"):
+                self.assertEqual(1, run_eval.main(["--eval-set", path, "--tag", "table", "--repeat", "2",
+                                                   "--judge"]))
+                self.assertEqual(1, run_eval.main(["--eval-set", path, "--tag", "nothing"]))
+        self.assertIn("2 question run(s) (1 each x2) through POST /ask and POST /evaluate/answer: 6 LLM calls",
+                      lines[0])
+        self.assertIn("No questions with tag 'nothing'.", lines)
+        client.ask.assert_not_called()
+
+
 class ProgressRowTest(unittest.TestCase):
     TEXT = ("## Evaluation numbers\n\n"
             "| Date | Commit | Eval set size | Routing accuracy | Hit@5 | Context recall | Faithfulness "

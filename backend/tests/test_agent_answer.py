@@ -117,7 +117,7 @@ class TestAnswerQuestion(unittest.TestCase):
         result = answer_question("q", HITS, FakeLlm("Size [1]; voltage [2]."), KB_NAMES)
         self.assertEqual(result["sources"][1], {
             "number": 2, "chunk_id": "c2", "document_id": "doc-c2", "document": "pico.pdf",
-            "page_start": 20, "page_end": 22, "kb_id": "hw_datasheets",
+            "page_start": 20, "page_end": 22, "kb_id": "hw_datasheets", "chunk_type": "text",
             "snippet": "Input voltage is 1.8 to 5.5 V.", "cited": True,
         })
         self.assertEqual([source["number"] for source in result["sources"]], [1, 2, 3])

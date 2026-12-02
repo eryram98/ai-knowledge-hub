@@ -47,7 +47,7 @@ class TestChromaVectorIndex(unittest.TestCase):
         result = self.stored(KB_A, [chunks[1]["chunk_id"]])
         self.assertEqual(result["metadatas"][0], {
             "document_id": "doc-1", "kb_id": KB_A, "chunker": BASE, "chunk_index": 1,
-            "page_start": 2, "page_end": 2, "original_filename": "doc.pdf",
+            "chunk_type": "text", "page_start": 2, "page_end": 2, "original_filename": "doc.pdf",
         })
         self.assertEqual(result["documents"], [None])
         no_pages = self.stored(KB_A, ["doc-2:{0}:00000".format(BASE)])["metadatas"][0]

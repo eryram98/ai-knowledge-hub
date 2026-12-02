@@ -15,14 +15,30 @@ KBS = [
 ]
 
 
-def document(name, status, failure_code=None, failure_reason=None, kb_id="it_policies"):
+def document(name, status, failure_code=None, failure_reason=None, kb_id="it_policies", strategy=None):
+    """A GET /documents entry. strategy: a dict of the F8/F9 fields for a processed document, else all null."""
     terminal = status in ("success", "failed")
-    return {
+    result = {
         "document_id": "doc-" + name, "kb_id": kb_id, "original_filename": name, "file_type": ".pdf",
         "file_size_bytes": 100, "ingestion_status": status, "upload_timestamp": "2026-10-22T10:00:00Z",
         "queued_at": "2026-10-22T10:00:00Z", "processing_at": None, "completed_at": None,
         "updated_at": "2026-10-22T10:00:05Z", "failure_reason": failure_reason, "failure_code": failure_code,
         "is_terminal": terminal, "should_poll": not terminal,
+        "chunking_strategy": None, "recommended_strategy": None, "recommendation_reason": None,
+        "structure": None, "chunk_count": None, "table_chunk_count": None,
+    }
+    result.update(strategy or {})
+    return result
+
+
+def strategy(applied="table_aware", recommended="table_aware", reason="1 table holds 32% of the text.",
+             tables=1, share=0.317, chunks=6, table_chunks=2):
+    """The F8/F9 fields GET /documents adds to a processed document."""
+    return {
+        "chunking_strategy": applied, "recommended_strategy": recommended, "recommendation_reason": reason,
+        "structure": {"page_count": 2, "table_count": tables, "table_char_share": share,
+                      "heading_density": 27.9, "avg_line_length": 58.3},
+        "chunk_count": chunks, "table_chunk_count": table_chunks,
     }
 
 

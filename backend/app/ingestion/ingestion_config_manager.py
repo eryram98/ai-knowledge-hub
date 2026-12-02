@@ -30,6 +30,10 @@ DEFAULT_DUPLICATE_POLICY = "allow"  # allow | block_exact | version
 # is chosen yet (it depends on the embedding model decision).
 DEFAULT_CHUNK_SIZE_CHARS = 1000
 DEFAULT_CHUNK_OVERLAP_CHARS = 200
+# Chunking strategy applied to new documents (F8, the Table Challenge): baseline =
+# pypdf text + fixed-size chunks; table_aware = pdfplumber tables kept whole as Markdown.
+DEFAULT_CHUNKING_STRATEGY = "table_aware"
+ALLOWED_CHUNKING_STRATEGIES = ("baseline", "table_aware")
 
 ALLOWED_DUPLICATE_POLICIES = (
     "allow",
@@ -109,6 +113,21 @@ def _resolve_chunking(raw_size, raw_overlap):
     return size, overlap
 
 
+def _resolve_chunking_strategy(raw_strategy):
+    # type: (str) -> str
+    """Return a known strategy; anything else falls back to the default with a warning."""
+    strategy = (raw_strategy or "").strip().lower()
+    if not strategy:
+        return DEFAULT_CHUNKING_STRATEGY
+    if strategy not in ALLOWED_CHUNKING_STRATEGIES:
+        LOGGER.warning(
+            "INGESTION_CHUNKING_STRATEGY=%r is not one of %s; using %s",
+            raw_strategy, ", ".join(ALLOWED_CHUNKING_STRATEGIES), DEFAULT_CHUNKING_STRATEGY,
+        )
+        return DEFAULT_CHUNKING_STRATEGY
+    return strategy
+
+
 class IngestionConfig(object):
     """
     Runtime ingestion config object.
@@ -120,6 +139,7 @@ class IngestionConfig(object):
       - INGESTION_ALLOWED_KB_IDS
       - INGESTION_CHUNK_SIZE_CHARS
       - INGESTION_CHUNK_OVERLAP_CHARS
+      - INGESTION_CHUNKING_STRATEGY (baseline | table_aware, F8)
     """
 
     def __init__(self):
@@ -145,6 +165,7 @@ class IngestionConfig(object):
             os.getenv("INGESTION_CHUNK_SIZE_CHARS", ""),
             os.getenv("INGESTION_CHUNK_OVERLAP_CHARS", ""),
         )
+        self.chunking_strategy = _resolve_chunking_strategy(os.getenv("INGESTION_CHUNKING_STRATEGY", ""))
 
     @property
     def max_file_size_bytes(self):
@@ -162,4 +183,5 @@ class IngestionConfig(object):
             "allowed_kb_ids": self.allowed_kb_ids,
             "chunk_size_chars": self.chunk_size_chars,
             "chunk_overlap_chars": self.chunk_overlap_chars,
+            "chunking_strategy": self.chunking_strategy,
         }

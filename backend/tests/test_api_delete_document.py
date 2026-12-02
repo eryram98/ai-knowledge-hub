@@ -30,7 +30,7 @@ from ingestion.ingestion_status_repository import (
     SQLiteIngestionStatusRepository,
 )
 from ingestion.ingestion_upload_service import IngestionUploadService, UploadFileInput
-from retrieval.retrieval_retriever import BASELINE_CHUNKER
+from retrieval.retrieval_retriever import ALL_CHUNKERS, BASELINE_CHUNKER
 
 KB_A, KB_B = "it_policies", "hw_datasheets"
 POLL_INTERVAL_SECONDS = 0.05
@@ -77,6 +77,9 @@ class DeleteApiTestCase(unittest.TestCase):
             status = client.get("/documents/{0}".format(document_id)).json()
             if status["is_terminal"]:
                 self.assertEqual(status["ingestion_status"], "success", status)
+                # The worker's on_finished hook (BM25 invalidate) runs after the success status;
+                # task_done() comes after it, so join() means the hook has run too.
+                self.app.state.job_queue.join()
                 return document_id
             if time.monotonic() > deadline:
                 self.fail("Document not terminal after {0} s".format(POLL_TIMEOUT_SECONDS))
@@ -91,7 +94,8 @@ class DeleteApiTestCase(unittest.TestCase):
         self.assertIn("details", response.json())
 
     def keyword_hits(self, kb_id, query):
-        return self.keyword_index.query(kb_id, query, BASELINE_CHUNKER, 10)
+        # ALL_CHUNKERS: the app's default strategy (F8) decides the chunker name.
+        return self.keyword_index.query(kb_id, query, ALL_CHUNKERS, 10)
 
 
 class TestDeleteRemovesEverywhere(DeleteApiTestCase):
