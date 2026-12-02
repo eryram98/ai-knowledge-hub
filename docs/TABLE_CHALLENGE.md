@@ -72,8 +72,11 @@ shown on the Documents page with the applied strategy.
 | policy-utdbp3096.pdf | 13 | 0 | 0% | baseline | no ruled tables |
 
 The thresholds were set by looking at this corpus once, so they fit these 7 documents and are not
-validated beyond them. The Pico W row is the one place where the recommendation (baseline) differs from
-the default applied strategy (table_aware), which is useful on the Documents page.
+validated beyond them. The Pico W row is the one document with tables where the recommendation (baseline)
+differs from the default applied strategy (table_aware), which is useful on the Documents page. The two
+it_policies PDFs without tables also show recommended baseline against applied table_aware. For them,
+table_aware changes only the text extractor (pdfplumber instead of pypdf), because there is no table to keep
+whole. (Corrected 2026-12-01; this paragraph first named Pico W as the only difference.)
 
 ## Results
 

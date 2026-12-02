@@ -213,8 +213,8 @@ and `batch_limit_exceeded` → 400; `not_found` → 404; `file_too_large` → 41
 - **Out of scope** (documented as future work, not built; decided 2026-12-01):
   - F10 duplicate handling beyond the current policy (`INGESTION_DUPLICATE_POLICY`, `allow`
     in the dev setup).
-  - A working MCP server. Only the architecture is documented: how an MCP server would
-    expose `search_knowledge` and `ask` tools over the same service layer.
+  - A working MCP server. Only the architecture is documented (`docs/ARCHITECTURE.md`): how an
+    MCP server would expose `search_knowledge` and `ask_knowledge` tools over the same service layer.
   - RBAC, graph retrieval, SQL or spreadsheet querying.
   - Azure deployment, production security.
 
@@ -458,7 +458,8 @@ certified question set (section 5) written, MANIFEST URLs checked.
 - *Done when:*
   - `docs/DEMO_SCRIPT.md` covers the Dec 8 flow with exact questions and fallbacks.
   - `docs/ARCHITECTURE.md` (one page) includes the MCP design and the future-work list.
-  - `start_demo.bat` warms up the embedder and re-ranker and checks offline mode.
+  - `start_demo.bat` warms up the embedder and re-ranker and checks offline mode (`scripts/warm_up.py`: one
+    free `/search` per enabled KB, with the API started with `HF_HUB_OFFLINE=1`).
   - The full eval with the judge is rerun (after Ethan approves the calls) and logged as FINAL.
   - A README quick start works from a fresh clone.
 

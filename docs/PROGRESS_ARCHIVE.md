@@ -10,6 +10,36 @@ entries go at the top of the "Session log (archived)" section below this line.
 
 New entries go here, newest first. The snapshot below keeps its own older session log.
 
+### 2026-12-01: Phase 5 demo hardening (branch `ethan/demo-final`, from `main` `c7c4ef2`)
+
+- Session start: `main` clean and up to date; checks green (backend 533 OK, 6 skipped; UI 72 OK; scripts 52 OK; Ruff clean).
+- `scripts/warm_up.py` + 8 tests; `start_demo.ps1 -Warmup` runs it before the Gemini warm-up question (commit `b9d9a81`).
+  Live: it_policies 20 vector + 20 keyword hits, re-ranked in 650 ms; hw_datasheets 1,710 ms; "Offline check passed"
+  (API started by `start_demo.ps1` with `HF_HUB_OFFLINE=1`). The first launcher run crashed in the script
+  (`list_kbs()` returns the list, not the body), fixed before the commit.
+  Cold restart with the fixed script: first `/search` 14.9 s (loads both models offline), the second 2.2 s; the
+  Gemini warm-up question then took 4.2 s (15.4 s on the earlier run, when it had to load the models itself).
+- Two-KB demo question. Ethan's "Can I connect a Pico W to the company network for a customer demo?": `/search`
+  (both KBs) re-ranked top 10 = 9 Pico W chunks + 1 pico-datasheet chunk, no policy chunk; the policies have no rule
+  on connecting devices (only "The ISO may temporarily limit or disable network connectivity for devices that pose
+  a significant threat"). Replacement "For a customer demo, which wireless chip does the Pico W use, and must
+  confidential data be encrypted when sent over a hotel wireless network?": `/search` #1 policy-utdbp3096 p.5 (the
+  hotel-wireless encryption sentence, RRF #1), #2-#3 Pico W p.18 and p.5 (CYW43439, RRF #4 and #6). `/ask` 3 times
+  (6 calls, approved): routed to both KBs 3/3, no fallback, 3.2-3.4 s, both parts answered citing [1] and [2][3].
+- Disable-KB step (2 calls): `it_policies` off → the same question routed to `hw_datasheets` only,
+  `disabled_kb_ids` = `it_policies`, CYW43439 answered, "The provided sources do not contain information regarding
+  whether confidential data must be encrypted ..."; re-enabled right after (`GET /kbs`: both enabled).
+- FINAL eval (43 calls, approved): see PROGRESS.md. `GET /usage` after it: `latest_eval` = the FINAL file,
+  `estimated_cost_per_question_usd` 0.00145218, `ask_tokens_per_question` 3018.2; all time 19 queries (warm-up, 3
+  two-KB checks, 15 eval), $0.0267 estimated, average latency 3.06 s, average re-rank 1.34 s.
+- Documents: 3 documents show recommended `baseline` vs applied `table_aware` (Pico W, and the two it_policies PDFs
+  without tables), not only Pico W as TABLE_CHALLENGE.md said; the sentence there is corrected.
+- Moved out of PROGRESS.md to keep it under 150 lines: the AI-written code rows up to 2026-10-22 and 12 one-line
+  decisions also recorded in SPEC.md section 2 (both in sections at the end of this file); this eval row:
+  | 2026-12-01 | 0255bda | 15 | 100% (15/15) | 93% (13/14) | 0.93 | 5.00 (n=14) | 5.00 (n=14) | **BASELINE rerun** on this branch (`--strategy baseline`; 204 chunks, 0 table chunks); table questions hit@5 4/5, 12/15 over 3 runs; table pass rate 11/15 (q04 0/3 MISS, q11 2/3 a no-answer); q06/q07 judge and q15 `/ask` hit the rate limit and were re-asked once with `--ids --pause 10` (raw first pass: 14/15, 12/14, n=11); 67144 tokens incl. retry |
+- Resolved known issue (the FINAL run records per-question calls, so the Operations page shows the eval cost):
+  - Eval cost per question shows "—" until the next full eval run: run files before F12 kept only token totals, not per-call tokens. Eval `/ask` calls land in the query log like any other question, so they dominate usage figures.
+
 ### 2026-12-01: F12 + KB enable/disable + F13 (branch `ethan/f12-ops`, from `main` `d9d4a69`)
 
 - Built the query log (`query_log` table, cost from `config/model_prices.json`), `GET /usage`, `PATCH /kbs/{kb_id}` with a stored flag (`kb_settings`), disabled KBs skipped by the router and `/search`, the all-disabled no-answer path without an LLM call, the 3+ KB fallback fix, provenance and freshness on `/ask` sources and documents, and the Operations page. `run_eval.py` now passes `query_id` to the judge and keeps each question's calls.
@@ -793,3 +823,40 @@ paused (2026-10-22 decision) are.
 | 2026-10-15 | CLAUDE.md, skills, task list, decision log (`2649814`) | Claude Code (inferred) | Ethan | Replaced by this setup |
 | 2026-10-14 | `ingestion_text_extraction.py`, `pdf_fixtures.py`, extraction tests, SQLite test fix (`ee39d42`, `2faa164`) | Claude Code (inferred) | Ethan | To confirm |
 | 2026-10-10 to 10-14 | Tasks 1-3 modules and tests (`294b052`, `f10217f`, `07ddd77`) | AI agent, per the commit message of `294b052` | Erynn | Erynn to confirm how much |
+
+## Decisions moved from PROGRESS.md (Phase 5 trim)
+
+Moved 2026-12-01, unchanged. Each is also recorded in `docs/SPEC.md` section 2 (or AGENTS.md for the workflow).
+
+- **Stack:** Python 3.11 `.venv`; FastAPI (slim); SQLite, single writer, WAL, no migrations; Chroma per KB; BM25 per KB; bge-small on CPU; Gemini free tier behind a provider interface.
+- **Workflow:** AGENTS.md rules, SPEC.md as the source of truth, `ethan/<feature>` branches off `main`, ask before push, merge or PR. Repo lives in `C:\dev` (not OneDrive).
+- **Model:** `gemini-3.5-flash-lite`, `minimal` thinking for both steps (`generate(..., thinking=)` sends Gemini's `thinking_level`), 20 s per-attempt timeout, all overridable in `.env`.
+- **LLM retries:** 429, 503, 504 and network errors, `LLM_MAX_RETRIES` (3) with 2/4/8 s backoff, then 503 `llm_unavailable` with `Retry-After: 30`.
+- **`/ask`:** 501 until `route()` exists; 503 when the LLM stays unavailable; other LLM errors and a contract-breaking `route()` → 500. Merged top 10 in the prompt; no hits → the no-answer sentence without a call; every prompted chunk returned with `cited`, `chunk_type` and a 300-character snippet.
+- **Merge contract:** `merge_ranked_lists(ranked_lists, k=60, top_n=10)` → `fused_score` and `sources`, ties by `chunk_id`; ValueError for a bad `k` or `top_n`; repeats and extra fields not policed.
+- **Retrieval:** Chroma filter `document_id $in` the `success` IDs plus a SQLite check, ranks reassigned 1..n; `/search` returns 200 with the raw lists when the merge fails (`merge_error`), `kb_ids` default every KB, `top_k`/`top_n` 1-100, `chunker` default every chunker; `RetrievalConfig` (`RETRIEVAL_TOP_K`, 20) separate from Erynn's `IngestionConfig`.
+- **Index layout:** collection `kb_<kb_id>`, cosine, our embedder only, the model name recorded and a mismatch refused; Chroma at `backend/instance/chroma/` beside the DB.
+- **BM25:** chunks of `success` documents only, invalidated when a document finishes; a hit is any chunk sharing a query term.
+- **Pipeline:** `DocumentProcessor` requires an indexer and marks success only after indexing.
+- **Uploads:** 202 with per-file results; a request-body cap plus a per-file chunked copy; sanitized base names; `temp_file_path` never sent to clients; source stays `"UI"`. On startup, queued documents are re-enqueued; documents left processing are failed with `internal_failure` ("interrupted by server restart").
+- **Lint:** Ruff rules E and F, line length 120, E402 ignored in `backend/tests`.
+
+## AI-written code (rows before 2026-10-26)
+
+Moved from PROGRESS.md's "AI-written code" list on 2026-12-01, unchanged.
+
+| Date | Files | Tool | Reviewed by | Notes |
+|---|---|---|---|---|
+| 2026-10-22 | `scripts/` (`demo_common`, `seed_corpus`, `run_eval`, 2 test files); `data/eval/eval_set.jsonl`; `docs/DEMO_SCRIPT.md`; `ApiClient.document_statuses` and its test; `ruff.toml`, `.gitignore`, AGENTS.md and SPEC.md check lines | Claude Code | Ethan (to review) | F6 |
+| 2026-10-22 | All of `ui/` (app, config, API client, messages, both views, 6 test files); `.streamlit/config.toml`; UI lines in `requirements.txt`, `.env.example`, `ruff.toml`; SPEC and AGENTS.md check edits; `/finish-feature` SKILL.md; this trim and `PROGRESS_ARCHIVE.md` | Claude Code | Ethan (to review), Erynn (PR) | F5 and docs |
+| 2026-10-22 | 504 retry (`agent_gemini.py`); thinking and timeout config (`agent_config.py`); `thinking` in `answer_question`, **`route()`** and `/ask`; `.env.example`; tests in 6 agent/API test files; SPEC and ROUTER_EXPLAINED edits | Claude Code | Ethan (to review) | F4 reliability follow-up |
+| 2026-10-22 | **`route()`** and the rest of `agent_router.py`; per-call `thinking` in `agent_llm.py` and `agent_gemini.py`; `FakeLlm.thinking_levels`; router, Gemini, LLM and `/ask` tests; `docs/ROUTER_EXPLAINED.md`; MANIFEST rows; AGENTS.md and SPEC edits | Claude Code | Ethan (after Oct 27; may rewrite `route()`) | F4 routing, coach piece built while paused |
+| 2026-10-20 | `backend/app/agent/` (`agent_llm`, `agent_gemini`, `agent_config`, `agent_answer`, the `agent_router` interface); `config/kb_descriptions.json`; `POST /ask` and agent wiring in `api_app.py`; `Retry-After` and 501/503 in `api_errors.py`; `llm_unavailable`; agent and `/ask` tests; requirements LLM group; `.env.example` | Claude Code | Ethan (to review) | F4 plumbing |
+| 2026-10-20 | `test_retrieval_merge.py` (`TestMergeArgumentValidation`, decorator cleanup, docstring) and `test_api_search.py` real-merge and not-implemented tests (not the `merge_ranked_lists` body or checks, which Ethan wrote) | Claude Code | Ethan (to review) | F3 RRF and follow-up |
+| 2026-10-20 | `backend/app/retrieval/` (config, retriever, the merge interface only); `POST /search`; Chroma `document_ids` filter; `list_success_document_ids`, `get_chunk_hits`; `not_implemented`; retrieval and `/search` tests | Claude Code | Ethan (to review) | F3 |
+| 2026-10-20 | `backend/app/indexing/` (four modules); indexing step in `ingestion_pipeline.py`; `list_kb_chunks`; worker `on_finished`; `indexing_failure`; F2 wiring in `api_app.py`; indexing tests and F2 test additions; requirements indexing group | Claude Code | Ethan (to review) | F2 |
+| 2026-10-20 | `backend/app/api/` (`api_app`, `api_errors`, `api_uploads`); API and inventory tests; `list_documents` and counts in the status repository and service; upload service ID helpers; `not_found`; `ruff.toml`; Ruff fixes; KB defaults; requirements | Claude Code | Ethan (to review) | F1 |
+| 2026-10-20 | `AGENTS.md`, `CLAUDE.md`, `docs/SPEC.md`, `docs/PROGRESS.md`, `/decide` and `/finish-feature` skills, `.gitignore` additions, `data/corpus/MANIFEST.md` | Claude Code | Ethan | Docs and config only |
+| 2026-10-15 | `ingestion_chunking.py`, `ingestion_artifact_repository.py`, `ingestion_pipeline.py`, worker wiring, tests (`4feb83c`); `kb_id` in metadata contract, status repository, upload service, config, stage contracts, tests (`2e44595`); CLAUDE.md, skills, task list, decision log (`2649814`, replaced by this setup) | Claude Code (inferred) | Ethan | To confirm |
+| 2026-10-14 | `ingestion_text_extraction.py`, `pdf_fixtures.py`, extraction tests, SQLite test fix (`ee39d42`, `2faa164`) | Claude Code (inferred) | Ethan | To confirm |
+| 2026-10-10 to 10-14 | Tasks 1-3 modules and tests (`294b052`, `f10217f`, `07ddd77`) | AI agent, per `294b052` | Erynn | Erynn to confirm how much |

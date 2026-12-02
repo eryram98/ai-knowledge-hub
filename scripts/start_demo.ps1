@@ -3,6 +3,12 @@ Start the demo: API on :8000 and Streamlit UI on :8501, in the background (Windo
 
     powershell -ExecutionPolicy Bypass -File scripts\start_demo.ps1 [-Warmup]
 
+-Warmup, once both are up:
+  1. scripts\warm_up.py: one free POST /search per enabled KB (no LLM). It loads the embedder and the
+     cross-encoder re-ranker, and because the API runs with HF_HUB_OFFLINE=1 it also checks that both models
+     load from the Hugging Face cache without the network.
+  2. One warm-up question through POST /ask (2 Gemini calls): checks the key, the quota and Gemini's latency.
+
 Works from any directory. Logs go to logs\api.log and logs\ui.log, the process IDs to logs\demo.pids.
 Stop with scripts\stop_demo.ps1. Never kills anything.
 #>
@@ -113,8 +119,12 @@ if (-not $uiReady) {
 }
 Write-Host "UI is up: http://localhost:$UiPort" -ForegroundColor Green
 
-# 5. Optional warm-up question (loads bge-small, opens the Gemini connection)
+# 5. Optional warm-up: free /search per KB (models + offline check), then one question (Gemini)
 if ($Warmup) {
+    & $python (Join-Path $repo 'scripts\warm_up.py') --api-url "http://127.0.0.1:$ApiPort" --api-offline
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "WARNING: the search warm-up needs attention (see above) - fix it before presenting." -ForegroundColor Yellow
+    }
     Write-Host "Warm-up question (this makes 2 Gemini calls)..."
     $body = @{ question = $WarmupQuestion } | ConvertTo-Json
     $timer = [Diagnostics.Stopwatch]::StartNew()
