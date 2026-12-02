@@ -1,0 +1,21 @@
+{
+  "source": "https://aistudio.google.com/docs/pricing (ai.google.dev/gemini-api/docs/pricing redirects there)",
+  "checked_on": "2026-12-01",
+  "tier": "Paid tier, Standard (not Batch, Flex or Priority), USD per 1M tokens; output includes thinking tokens. The free tier this project uses is billed $0, so these are estimates of what the same calls would cost on the paid tier.",
+  "models": {
+    "gemini-3.5-flash-lite": {
+      "input_usd_per_million": 0.30,
+      "output_usd_per_million": 2.50
+    },
+    "gemini-3.8-flash": {
+      "input_usd_per_million": 0.75,
+      "output_usd_per_million": 3.75,
+      "note": "Price through 2026-12-31; $1.50 input and $7.50 output from 2027-01-01."
+    },
+    "gemini-3.6-flash": {
+      "input_usd_per_million": 0.75,
+      "output_usd_per_million": 3.75,
+      "note": "Price through 2026-12-31; $1.50 input and $7.50 output from 2027-01-01."
+    }
+  }
+}

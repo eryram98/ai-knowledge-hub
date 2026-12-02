@@ -6,11 +6,10 @@ it unless you need that detail, and then Grep it.
 
 ## Now
 
-- **Branch:** `ethan/f7-rerank`, local-only, from `main` (`510b1ea`, F8/F9 merged as PR #14).
-- **Current feature:** none. F7 re-ranking done (2026-12-01, Ethan approved 146 calls): q04 now answered 3/3 (table chunk RRF #13 → #9), hit@5 14/14 → 12/14 (q04, q07: expected document at #9-#10), +1.0-1.1 s per query; detail in `docs/TABLE_CHALLENGE.md` ("Re-ranking (F7)"). Dev DB unchanged (still `table_aware`).
-- **Next (final demo 2026-12-08):** Ethan pushes `ethan/f7-rerank` and opens the PR; Phase 4 F12, KB enable/disable, F13; Phase 5 demo hardening. Backup video still not recorded.
-- **Waiting on people:** PMs or sponsor to certify `q01`-`q15` (all `certified: false`); someone to confirm the blank MANIFEST URLs.
-- **Ethan by hand:** your `.env` line 11 points at the deleted `docs/decisions.md`.
+- **Branch:** `ethan/f12-ops`, local-only, from `main` (`d9d4a69`, F7 merged as PR #15).
+- **Current feature:** none. Phase 4 done (2026-12-01): F12 query log, `GET /usage`, KB enable/disable (`PATCH /kbs/{kb_id}`), 3+ KB fallback fix, F13 provenance and freshness, Operations page. No LLM calls made; the dev DB gets two new tables (`query_log`, `kb_settings`) on the next API start, no reseed.
+- **Next (final demo 2026-12-08):** Ethan pushes `ethan/f12-ops` and opens the PR; Phase 5 demo hardening (its FINAL eval run is the first to record per-question calls, so the Operations page gets an eval cost per question). Backup video still not recorded.
+- **Waiting on people:** PMs or sponsor to certify `q01`-`q15` (all `certified: false`); someone to confirm the blank MANIFEST URLs (7 of 9 blank, so most sources show no link). **Ethan by hand:** your `.env` line 11 points at the deleted `docs/decisions.md`.
 - **Live risks:** Gemini latency varies (1-79 s per `/ask`; warm up first); free-tier quota (each `/ask` is 2 calls; back-to-back eval runs hit the rate limit, use `--pause 8`); the first query after a start loads the cross-encoder (2-12 s; Phase 5 warm-up). Final demo 2026-12-08. Old countdown: archive.
 
 ## Features
@@ -31,8 +30,8 @@ it unless you need that detail, and then Grep it.
 | F8 | Table Challenge (Claude built; coach mode ended) | Done | `ethan/f8-tables` | `0255bda` + this commit |
 | F9 | Strategy recommendation (Claude built) | Done | `ethan/f8-tables` | `0255bda` + this commit |
 | F7 | Re-ranking (Claude built) | Done | `ethan/f7-rerank` | `507ec43` + this commit |
-| F12 | Token and cost visibility, KB enable/disable | Phase 4 | | |
-| F13 | Provenance and one freshness indicator | Phase 4 | | |
+| F12 | Token and cost visibility, KB enable/disable, Operations page (Claude built) | Done | `ethan/f12-ops` | this commit |
+| F13 | Provenance and one freshness indicator (Claude built) | Done | `ethan/f12-ops` | this commit |
 | - | Demo hardening (script, ARCHITECTURE.md with MCP design, warm-up, FINAL eval) | Phase 5 | | |
 | F10 | Duplicate handling beyond the current policy | Out of scope (future work) | | |
 
@@ -48,12 +47,12 @@ Earlier work (tasks 1-3 by Erynn, extraction, chunking, kb_id) and the old task-
 - **F11 (Ethan, 2026-12-01):** Judge Agent = one Gemini call per answer scoring Faithfulness and Answer Relevancy 1-5 with a one-line reason, JSON; hit@5 and context recall computed without an LLM. Rejected: RAGAS (heavy, many LLM calls per question).
 - **F12 (Ethan, 2026-12-01):** one SQLite query log row per `/ask` (kb_ids, tokens in/out per call, latency, estimated cost from per-model prices in config); ingestion token cost shown as 0 (local embeddings).
 - **F13 (Ethan, 2026-12-01):** provenance = document, page, KB, source URL from MANIFEST, ingested-at; freshness = age since ingestion, stale past a configurable number of days.
+- **F12/F13 build (Claude, 2026-12-01):** prices in `config/model_prices.json` (Google's paid-tier page, checked 2026-12-01; free tier is $0, so costs are paid-tier estimates); one `query_log` row per `/ask` incl. off-topic, all-disabled and LLM-error outcomes; the judge joins its `/ask` row via `query_id` (else its own row); a two-KB question counts in both KBs' rows; "today" = local midnight; a disabled KB still takes uploads; few-shots naming a disabled KB drop out (existing rule, prompt text unchanged); a fallback may exceed 2 KBs; `ingested_at` = time of `success`, stale = age > `FRESHNESS_STALE_DAYS` (180); MANIFEST matched by KB + file name; latest eval = newest full run file, else PROGRESS; additive tables, no reseed.
 - **F7 build (Claude, 2026-12-01):** cross-encoder sees the chunk text only (no document name); model loads once on first use like the embedder (warm-up is Phase 5); `/search` keeps `merged` = RRF (all candidates) and adds `reranked` + a per-request `rerank` override; RRF keeps max(top_n, `RERANK_CANDIDATES`); a model failure is logged and falls back to RRF order (`rerank.error`, canonical body); raw logit scores shown; hit@5 and the pass rule left unchanged after seeing the results (hit@10 reported as a diagnostic only).
 - **F8 build (Claude, 2026-12-01):** pdfplumber 0.11.10 (0.11.11 under two weeks old); table chunk limit = the text chunk size (1000); header = row 0 + following rows with a blank first cell (max 4), merged cells spread by x-position; cross-page merge when a table ends in the bottom quarter and the next starts in the top quarter (header-only part mapped by x, else same column count); caption adds the document's own "Table N." title; a boxed list (most rows one filled cell) stays text.
 - **Retrieval across strategies (Claude, 2026-12-01):** `Retriever` and `/search` default to `chunker=None` = every document's own chunks (a document is processed once, with one strategy), so `/ask` sees both strategies; an explicit `chunker` still narrows. `chunk_type` on hits and `/ask` sources.
 - **F9 rules (Claude, 2026-12-01):** non-PDF or no tables → baseline; table text ≥ 15% or ≥ 3 tables → table_aware; tables + avg line < 45 chars → table_aware; else baseline. Baseline PDFs still get pdfplumber table detection so advice doesn't depend on the applied strategy; an analyzer failure is recorded, never fails the document. Thresholds set on this corpus.
 - **Eval pass rule (Claude, 2026-12-01):** a run passes when routed right, hit@5, answered (not no-answer) and, with the judge, faithfulness and relevancy ≥ 4. `run_eval.py --tag/--repeat` give pass rates; `--ids/--pause` re-ask rate-limited questions (used once for the BASELINE rerun, disclosed).
-- **Eval set format (Claude, 2026-12-01):** added `tags` (`table`, `paraphrase`, `two_kb`, `off_topic`) to report groups without hand lists, and `certified` (false until the PMs or sponsor sign off).
 - **F11 build (Claude, 2026-12-01):** the eval script judges through `POST /evaluate/answer` (it stays an HTTP client); the judge sees the full text of the cited chunks (every given chunk if none is cited); off-topic questions aren't judged; an answer without claims scores faithfulness 5, and declining when the chunks hold the answer scores relevancy 1; `GEMINI_JUDGE_THINKING` defaults to `low`; the eval table gains Context recall and Answer relevancy columns.
 - **Stack:** Python 3.11 `.venv`; FastAPI (slim); SQLite, single writer, WAL, no migrations; Chroma per KB; BM25 per KB; bge-small on CPU; Gemini free tier behind a provider interface.
 - **UI:** Streamlit as an HTTP-only client (a deviation from the Phase 1 deck's JavaScript UI; the sponsor approved flexibility). Owner: Ethan, built by Claude.
@@ -82,7 +81,7 @@ Earlier work (tasks 1-3 by Erynn, extraction, chunking, kb_id) and the old task-
 - `gemini-3.8-flash` rejects `minimal` thinking (400; set both thinking variables to `low`). `gemini-2.5-flash` is listed but returns 404 for this key.
 - The Gemini SDK seems to send the client timeout as the server deadline (unverified), so a call slower than 20 s becomes a retried 504.
 - `AskApiTestCase` reads `.env`; setting the thinking variables (now also `GEMINI_JUDGE_THINKING`) there would break its assertions.
-- With 3 or more KBs, the router fallback would exceed the 2-KB cap and `/ask` would return 500.
+- Eval cost per question shows "—" until the next full eval run: run files before F12 kept only token totals, not per-call tokens. Eval `/ask` calls land in the query log like any other question, so they dominate usage figures.
 - `merge_ranked_lists` accepts a NaN or infinite `k` (not reachable from `/search`).
 - The API never closes its Chroma client, so the Chroma directory can't be deleted while it runs.
 - `test_task1_ingestion_core.py` has `# ... existing code ...` markers and one test (since `294b052`).
@@ -128,6 +127,7 @@ code is never on this list; coach pieces Claude wrote while coach mode was pause
 
 | Date | Files | Tool | Reviewed by | Notes |
 |---|---|---|---|---|
+| 2026-12-01 | `backend/app/operations/` (all 7 modules, new); `config/model_prices.json`; `api_app.py` (`/ask` logging, disabled KBs, provenance, `query_id`; `PATCH /kbs/{kb_id}`, `GET /usage`; `/search` `skipped_kb_ids`; `_checked_routing` 3+ KB fix; judge logging); `route()` docstring; `count_success_by_kb` in the artifact repository; `ui/views/operations.py` (new), Documents age/source/searchable columns, Ask provenance and badges, `app.py`; `ApiClient.set_kb_enabled`/`usage`/`query_id`; `run_eval.py` (`query_id`, per-question `calls`); `test_operations_units.py`, `test_api_operations.py` (new) + UI and script test additions; `.env.example`; SPEC operations section | Claude Code | Ethan (to review) | F12, F13 |
 | 2026-12-01 | `retrieval/retrieval_reranker.py` (new); `RERANK_*` in `retrieval_config.py`; re-ranking in `/ask` and `/search` (`api_app.py`); `rrf_rank`/`rerank_score` in `agent_answer.sources_for`; Ask-page rank labels and note; `ApiClient.search`; `run_eval.py` (re-rank fields, `warm_up`); `retrieval_fakes.py`, `test_api_rerank.py`, `test_retrieval_reranker.py`, `test_retrieval_reranker_model.py` + test additions; `.env.example`; TABLE_CHALLENGE "Re-ranking (F7)" | Claude Code | Ethan (to review) | F7 |
 | 2026-12-01 | `ingestion_table_extraction.py`, `ingestion_structure_analysis.py`, `ingestion_strategy.py` (new); `TableSafeChunker` and `table_caption` in `ingestion_chunking.py`; `ingestion_pipeline.py` (strategy, analyzer); artifact repository (3 columns, `chunk_type`, `get_document_strategies`, `list_kb_chunks(None)`); `chunking_strategy` in Erynn's `ingestion_config_manager.py`; `chunk_type` in `indexing_vector_index.py`, `retrieval_retriever.py` (`ALL_CHUNKERS` default), `agent_answer.sources_for`; `/search` chunker and `_with_strategies` in `api_app.py`; Documents-page strategy table; `seed_corpus.py --strategy`, `run_eval.py` (`--tag/--repeat/--ids/--pause`, pass rates), `index_stats.py`; `pdf_fixtures.build_layout_pdf`; 3 new test files + test additions; `.env.example`; `docs/TABLE_CHALLENGE.md` | Claude Code | Ethan (to review), Erynn (her config) | F8, F9 |
 | 2026-12-01 | `backend/app/evaluation/evaluation_judge.py`; `POST /evaluate/answer` in `api_app.py`; `judge_thinking` in `agent_config.py`, `.env.example`; `ApiClient.evaluate_answer`, the Judge section on the Ask page; `scripts/run_eval.py` (`--judge`, `--label`, context recall, per-tag summary, new table columns); `test_evaluation_judge.py`, `test_api_evaluate.py`, config, UI and eval test additions | Claude Code | Ethan (to review; approve the judge prompt) | F11 |

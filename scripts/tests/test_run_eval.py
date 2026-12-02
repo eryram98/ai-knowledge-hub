@@ -92,6 +92,7 @@ class EvaluateTest(unittest.TestCase):
             self.outcomes = outcomes
             self.verdicts = list(verdicts)
             self.judged = []
+            self.query_ids = []
 
         def ask(self, question):
             outcome = self.outcomes.pop(0)
@@ -99,8 +100,9 @@ class EvaluateTest(unittest.TestCase):
                 raise outcome
             return outcome
 
-        def evaluate_answer(self, question, answer, sources, expected_answer=None):
+        def evaluate_answer(self, question, answer, sources, expected_answer=None, query_id=None):
             self.judged.append((question, answer, [s["chunk_id"] for s in sources], expected_answer))
+            self.query_ids.append(query_id)
             verdict = self.verdicts.pop(0)
             if isinstance(verdict, Exception):
                 raise verdict
@@ -120,6 +122,20 @@ class EvaluateTest(unittest.TestCase):
         self.assertEqual(145, summary["total_tokens"])
         self.assertEqual("09:30:00", results[0]["asked_at"])
         self.assertEqual("09:30:00", summary["first_asked_at"])
+
+    def test_judge_gets_the_query_id_and_the_run_keeps_every_call(self):
+        # F12: the API logs the judge's tokens on the /ask's row, and the run file can be priced per question.
+        judge_call = {"step": "judge", "model": "m", "input_tokens": 50, "output_tokens": 10}
+        verdict = {"faithfulness": 5, "answer_relevancy": 5, "unsupported_claims": [], "reason": "ok",
+                   "judge_error": None, "usage": {"input_tokens": 50, "output_tokens": 10, "calls": [judge_call]}}
+        asked = dict(response(["hw"], ["a.pdf"]), query_id=42)
+        client = self.Client([asked, response([]), ApiClientError("busy", "rate limited")], verdicts=[verdict])
+        results = run_eval.evaluate(client, [SINGLE, OFF, SINGLE], out=lambda line: None, judge=True)
+        self.assertEqual([42], client.query_ids)
+        self.assertEqual(["route", "judge"], [call["step"] for call in results[0]["calls"]])
+        self.assertEqual(["route"], [call["step"] for call in results[1]["calls"]])
+        self.assertEqual([], results[2]["calls"])
+        self.assertNotIn("judge_calls", results[0])
 
     def test_judge_scores_on_topic_answers_only_and_records_failures(self):
         verdict = {"faithfulness": 4, "answer_relevancy": 5, "unsupported_claims": ["x"], "reason": "ok",

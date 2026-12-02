@@ -140,6 +140,31 @@ class ApiClientSuccessTest(unittest.TestCase):
             ("/evaluate/answer", {"question": "q?", "answer": "a.", "sources": [], "expected_answer": "ref"}),
         ])
 
+    def test_evaluate_answer_sends_the_query_id_when_given(self):
+        requests = []
+
+        def handler(request):
+            requests.append(json.loads(request.read()))
+            return httpx.Response(200, json={"faithfulness": 5, "query_id": 7})
+
+        client_with(handler).evaluate_answer("q?", "a.", [], query_id=7)
+        self.assertEqual(requests, [{"question": "q?", "answer": "a.", "sources": [], "query_id": 7}])
+
+    def test_set_kb_enabled_patches_the_kb_and_usage_gets_the_report(self):
+        requests = []
+
+        def handler(request):
+            body = json.loads(request.read()) if request.method == "PATCH" else None
+            requests.append((request.method, request.url.raw_path.decode(), body))
+            if request.method == "PATCH":
+                return httpx.Response(200, json={"kb_id": "hw datasheets", "enabled": False})
+            return httpx.Response(200, json={"all_time": {"queries": 3}})
+
+        api = client_with(handler)
+        self.assertEqual(api.set_kb_enabled("hw datasheets", False), {"kb_id": "hw datasheets", "enabled": False})
+        self.assertEqual(api.usage(), {"all_time": {"queries": 3}})
+        self.assertEqual(requests, [("PATCH", "/kbs/hw%20datasheets", {"enabled": False}), ("GET", "/usage", None)])
+
 
 class ApiClientFailureTest(unittest.TestCase):
     def assert_raises_kind(self, handler, kind, call=lambda client: client.list_kbs()):

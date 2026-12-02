@@ -4,7 +4,11 @@ Each source shows its RRF rank and, when the cross-encoder re-ranked the RRF can
 re-ranked position, for example "RRF #13 → #1".
 
 "Judge this answer" (F11) sends the answer and its sources to POST /evaluate/answer and shows the Judge
-Agent's Faithfulness and Answer Relevancy scores with its reason.
+Agent's Faithfulness and Answer Relevancy scores with its reason. The /ask's query_id goes along, so the judge's
+tokens and cost land on the same query log row (F12).
+
+Each source says when its document was ingested ("ingested 12 days ago", flagged stale past
+FRESHNESS_STALE_DAYS) and links its public source URL when MANIFEST.md has one (F13).
 """
 
 import time
@@ -77,12 +81,35 @@ def rerank_note(rerank):
     return None
 
 
+def ingested_label(source):
+    """'ingested today', 'ingested 1 day ago', 'ingested 200 days ago (stale)'; '' without an age (F13)."""
+    days = source.get("age_days")
+    if days is None:
+        return ""
+    if days == 0:
+        text = "ingested today"
+    else:
+        text = "ingested {0} day{1} ago".format(days, "" if days == 1 else "s")
+    return text + (" (stale)" if source.get("stale") else "")
+
+
 def source_caption(source):
     parts = []
+    ingested = ingested_label(source)
+    if ingested:
+        parts.append(ingested[0].upper() + ingested[1:])
     if source.get("rerank_score") is not None:
         parts.append("Re-rank score {0:.2f}".format(source["rerank_score"]))
     parts.append("Chunk {0}".format(source["chunk_id"]))
     return " · ".join(parts)
+
+
+def source_link(source):
+    """A Markdown link to the document's public source, or None when MANIFEST.md has no URL for it (F13)."""
+    url = source.get("source_url")
+    if not url:
+        return None
+    return ":material/open_in_new: [Source document]({0})".format(url.replace(")", "%29").replace(" ", "%20"))
 
 
 def badges(result):
@@ -91,7 +118,9 @@ def badges(result):
         found.append(":orange-badge[:material/block: Off-topic]")
     if result["routing_fallback"]:
         found.append(":red-badge[:material/warning: Routing fell back to all KBs]")
-    if result["no_answer"] and not result["off_topic"]:
+    if result.get("all_kbs_disabled"):
+        found.append(":red-badge[:material/block: Every knowledge base is disabled]")
+    elif result["no_answer"] and not result["off_topic"]:
         found.append(":gray-badge[:material/help: No answer in the knowledge base]")
     return found
 
@@ -128,7 +157,8 @@ def judge_section(outcome, client):
     if st.button("Judge this answer", key=JUDGE_BUTTON_KEY, icon=":material/gavel:"):
         with st.spinner("The Judge Agent is scoring the answer..."):
             try:
-                outcome["judge"] = client.evaluate_answer(outcome["question"], result["answer"], result["sources"])
+                outcome["judge"] = client.evaluate_answer(outcome["question"], result["answer"], result["sources"],
+                                                          query_id=result.get("query_id"))
             except ApiClientError as exc:
                 outcome["judge"] = {"error": ui_messages.client_error_text(exc)}
     if "judge" in outcome:
@@ -139,6 +169,10 @@ def show_result(result, latency_seconds, kb_names, outcome=None, client=None):
     routed = ", ".join(kb_names.get(kb_id, kb_id) for kb_id in result["kb_ids"]) or "no knowledge base"
     st.markdown(" ".join([":blue-badge[:material/route: Routed to {0}]".format(routed)] + badges(result)))
     st.caption("Why: " + escape_markdown(result["route_reason"]))
+    disabled = result.get("disabled_kb_ids") or []
+    if disabled:
+        st.caption("Not searched, disabled on the Operations page: "
+                   + ", ".join(kb_names.get(kb_id, kb_id) for kb_id in disabled))
 
     st.subheader("Answer")
     st.markdown(escape_markdown(result["answer"]))
@@ -163,6 +197,9 @@ def show_result(result, latency_seconds, kb_names, outcome=None, client=None):
             with st.expander(source_title(source, kb_names)):
                 st.markdown(escape_markdown(source["snippet"]))
                 st.caption(source_caption(source))
+                link = source_link(source)
+                if link:
+                    st.markdown(link)
 
     st.subheader("Token usage per call")
     st.dataframe([{

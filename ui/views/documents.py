@@ -1,4 +1,8 @@
-"""Documents page: KB overview, upload, a self-refreshing status table and each document's chunking strategy."""
+"""Documents page: KB overview, upload, a self-refreshing status table and each document's chunking strategy.
+
+F13: the status table shows when each document was ingested, its age (flagged stale past FRESHNESS_STALE_DAYS) and
+its source URL from data/corpus/MANIFEST.md. F12: the KB overview says whether each KB is searchable.
+"""
 
 from datetime import datetime
 
@@ -31,6 +35,7 @@ def format_timestamp(value):
 def kb_overview_rows(kbs):
     return [{
         "Knowledge base": kb["name"],
+        "Searchable": "Disabled" if kb.get("enabled") is False else "Yes",
         "Description": kb["description"],
         "Queued": kb["counts"].get("queued", 0),
         "Processing": kb["counts"].get("processing", 0),
@@ -53,12 +58,24 @@ def upload_rows(response):
     return rows
 
 
+def age_label(document):
+    """'Today', '1 day', '12 days', with ' (stale)' past the freshness threshold; '' until ingested (F13)."""
+    days = document.get("age_days")
+    if days is None:
+        return ""
+    text = "Today" if days == 0 else "{0} day{1}".format(days, "" if days == 1 else "s")
+    return text + (" (stale)" if document.get("stale") else "")
+
+
 def document_rows(documents):
     return [{
         "File": document["original_filename"],
         "Status": ui_messages.status_label(document["ingestion_status"]),
         "Uploaded": format_timestamp(document.get("upload_timestamp")),
         "Last update": format_timestamp(document.get("updated_at")),
+        "Ingested": format_timestamp(document.get("ingested_at")),
+        "Age": age_label(document),
+        "Source": document.get("source_url"),
         "Problem": (ui_messages.describe_failure(document.get("failure_code"), document.get("failure_reason"))
                     if document["ingestion_status"] == "failed" else ""),
         "Code": document.get("failure_code") or "",
@@ -226,7 +243,12 @@ def status_table(kb_id):
     if not documents:
         st.info("No documents in this knowledge base yet. Upload one above.")
     else:
-        st.dataframe(document_rows(documents), hide_index=True, width="stretch")
+        st.dataframe(document_rows(documents), hide_index=True, width="stretch",
+                     alt="Documents with status, ingestion time, age and source",
+                     column_config={"Source": st.column_config.LinkColumn(
+                         "Source", help="Public source URL from data/corpus/MANIFEST.md (empty when not listed)")})
+        if any(document.get("stale") for document in documents):
+            st.caption("Stale: ingested longer ago than FRESHNESS_STALE_DAYS. Check the source for a newer version.")
     note = " Refreshing every {0} s while files are queued or processing.".format(POLL_SECONDS) if needs_polling else ""
     st.caption("Last refreshed {0}.{1}".format(datetime.now().strftime("%H:%M:%S"), note))
 
