@@ -6,9 +6,9 @@ it unless you need that detail, and then Grep it.
 
 ## Now
 
-- **Branch:** `ethan/f8-tables`, local-only, from `main` (`d1ea50f`, F11 merged as PR #13).
-- **Current feature:** none. F8 + F9 done with the TABLE_AWARE row (2026-12-01, Ethan approved ~146 calls); details in `docs/TABLE_CHALLENGE.md`. Dev DB reseeded with `table_aware` (old copy: `backend/instance_backup/pre_f8_2026-12-01/`).
-- **Next (final demo 2026-12-08):** Ethan pushes `ethan/f8-tables` and opens the PR; then Phase 3 F7 re-ranking (re-check q04: its table chunk is vector #1 but RRF #13); Phase 4 F12, KB enable/disable, F13; Phase 5 demo hardening. Backup video still not recorded.
+- **Branch:** `ethan/f7-rerank`, local-only, from `main` (`510b1ea`, F8/F9 merged as PR #14).
+- **Current feature:** F7 re-ranking (Phase 3). Plan: `retrieval/retrieval_reranker.py` (new: `Reranker`, `CrossEncoderReranker` loaded lazily once like the embedder, `rank_candidates` with an RRF fallback if the model fails); `RERANK_ENABLED`/`RERANK_CANDIDATES` in `retrieval_config.py` and `.env.example`; `/ask` and `/search` in `api_app.py`; `rrf_rank`/`rerank_score` in `agent_answer.sources_for` (prompt untouched); Ask page "RRF #13 → #1"; `run_eval.py` records re-rank info and warms up with one `/search`. Risks: tests must never load the real model (fake reranker, test helper turns re-ranking off); first query pays the model load; the eval needs ~146 Gemini calls (ask first).
+- **Next (final demo 2026-12-08):** Ethan pushes `ethan/f7-rerank` and opens the PR; Phase 4 F12, KB enable/disable, F13; Phase 5 demo hardening. Backup video still not recorded.
 - **Waiting on people:** PMs or sponsor to certify `q01`-`q15` (all `certified: false`); someone to confirm the blank MANIFEST URLs.
 - **Ethan by hand:** your `.env` line 11 points at the deleted `docs/decisions.md`.
 - **Live risks:** Gemini latency varies (1-79 s per `/ask`; warm up first); free-tier quota (each `/ask` is 2 calls; back-to-back eval runs hit the rate limit, use `--pause 8`); q04 still no-answer until F7. Final demo 2026-12-08. Old countdown: archive.

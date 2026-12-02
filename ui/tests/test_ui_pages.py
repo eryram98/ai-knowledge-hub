@@ -271,6 +271,48 @@ class AskPageTest(PageTestCase):
         usage_rows = dataframe_rows(at, 0)
         self.assertEqual([row["Step"] for row in usage_rows], ["route", "answer"])
 
+    def reranked_result(self, **rerank):
+        info = {"enabled": True, "applied": True, "model": "cross-encoder/ms-marco-MiniLM-L-6-v2",
+                "candidates": 20, "top_n": 10, "latency_ms": 412.3, "error": None}
+        info.update(rerank)
+        sources = ask_result()["sources"]
+        sources[0].update(rrf_rank=13, rerank_score=7.314)
+        sources[1].update(rrf_rank=1, rerank_score=-2.5)
+        return ask_result(sources=sources, rerank=info)
+
+    def test_reranked_sources_show_rrf_rank_and_new_position(self):
+        at = self.ask(FakeClient(ask_response=self.reranked_result()))
+        labels = [expander.label for expander in at.expander]
+        self.assertEqual(labels, [
+            "[2] pico-datasheet.pdf · p. 6–7 · Hardware datasheets · Cited · RRF #1 → #2",
+            "[1] pico-datasheet.pdf · p. 4 · Hardware datasheets · Not cited · RRF #13 → #1",
+        ])
+        text = all_text(at)
+        self.assertIn("cross-encoder (cross-encoder/ms-marco-MiniLM-L-6-v2) scored the top 20 RRF results in 412 ms "
+                      "and kept the best 10", text)
+        self.assertIn("Re-rank score 7.31 · Chunk c1", text)
+        self.assertIn("Re-rank score -2.50 · Chunk c2", text)
+
+    def test_rerank_off_shows_rrf_ranks_only(self):
+        sources = ask_result()["sources"]
+        sources[0].update(rrf_rank=1, rerank_score=None)
+        sources[1].update(rrf_rank=2, rerank_score=None)
+        result = ask_result(sources=sources, rerank={"enabled": False, "applied": False, "model": None,
+                                                     "candidates": 0, "top_n": 10, "latency_ms": None,
+                                                     "error": None})
+        at = self.ask(FakeClient(ask_response=result))
+        self.assertEqual(at.expander[0].label,
+                         "[2] pico-datasheet.pdf · p. 6–7 · Hardware datasheets · Cited · RRF #2")
+        text = all_text(at)
+        self.assertIn("Re-ranking is off (RERANK_ENABLED=false)", text)
+        self.assertNotIn("Re-rank score", text)
+
+    def test_rerank_failure_is_a_warning(self):
+        result = self.reranked_result(applied=False, latency_ms=None,
+                                      error={"code": "internal_failure", "message": "x", "details": "y"})
+        at = self.ask(FakeClient(ask_response=result))
+        self.assertIn("Re-ranking failed, so the sources are in RRF order.", [w.value for w in at.warning])
+
     def test_off_topic_badge(self):
         result = ask_result(off_topic=True, no_answer=True, kb_ids=[], sources=[],
                             route_reason="Sports aren't covered.", answer="I can answer questions about ...")

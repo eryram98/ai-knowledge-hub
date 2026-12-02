@@ -82,7 +82,11 @@ def snippet(text, limit=SNIPPET_CHARS):
 
 
 def sources_for(hits, answer_text):
-    """One numbered source per hit, in prompt order; cited says whether the answer cites it."""
+    """One numbered source per hit, in prompt order; cited says whether the answer cites it.
+
+    rrf_rank is the hit's position in the RRF list and rerank_score its cross-encoder score (F7); both are
+    null for hits that don't carry them. With re-ranking, number is the re-ranked position.
+    """
     cited = cited_numbers(answer_text) if answer_text else set()
     sources = []
     for number, hit in enumerate(hits, start=1):
@@ -95,6 +99,8 @@ def sources_for(hits, answer_text):
             "page_end": hit.get("page_end"),
             "kb_id": hit["kb_id"],
             "chunk_type": hit.get("chunk_type") or "text",
+            "rrf_rank": hit.get("rrf_rank"),
+            "rerank_score": hit.get("rerank_score"),
             "snippet": snippet(hit["text"]),
             "cited": number in cited,
         })

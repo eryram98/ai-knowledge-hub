@@ -1,5 +1,8 @@
 """Ask page: a question goes to POST /ask; shows the answer, routing, sources, latency and token usage.
 
+Each source shows its RRF rank and, when the cross-encoder re-ranked the RRF candidates (F7), its
+re-ranked position, for example "RRF #13 → #1".
+
 "Judge this answer" (F11) sends the answer and its sources to POST /evaluate/answer and shows the Judge
 Agent's Faithfulness and Answer Relevancy scores with its reason.
 """
@@ -35,11 +38,51 @@ def ordered_sources(sources):
     return sorted(sources, key=lambda source: (not source["cited"], source["number"]))
 
 
+def rank_label(source):
+    """'RRF #13 → #1' for a re-ranked source, 'RRF #3' without re-ranking, '' if the API sent no rank."""
+    rrf_rank = source.get("rrf_rank")
+    if rrf_rank is None:
+        return ""
+    if source.get("rerank_score") is None:
+        return "RRF #{0}".format(rrf_rank)
+    return "RRF #{0} → #{1}".format(rrf_rank, source["number"])
+
+
 def source_title(source, kb_names):
-    return "[{0}] {1} · {2} · {3} · {4}".format(
-        source["number"], source["document"], page_label(source.get("page_start"), source.get("page_end")),
-        kb_names.get(source["kb_id"], source["kb_id"]), "Cited" if source["cited"] else "Not cited",
-    )
+    parts = [
+        "[{0}] {1}".format(source["number"], source["document"]),
+        page_label(source.get("page_start"), source.get("page_end")),
+        kb_names.get(source["kb_id"], source["kb_id"]),
+        "Cited" if source["cited"] else "Not cited",
+    ]
+    rank = rank_label(source)
+    if rank:
+        parts.append(rank)
+    return " · ".join(parts)
+
+
+def rerank_note(rerank):
+    """(level, text) describing how the sources were ordered, or None for an API without re-ranking info."""
+    if not rerank:
+        return None
+    if rerank.get("applied"):
+        return ("caption", "Re-ranked: the cross-encoder ({0}) scored the top {1} RRF results in {2:,.0f} ms and "
+                           "kept the best {3}. \"RRF #a → #b\" shows how each source moved.".format(
+                               rerank.get("model"), rerank.get("candidates"), rerank.get("latency_ms") or 0,
+                               rerank.get("top_n")))
+    if rerank.get("error"):
+        return ("warning", "Re-ranking failed, so the sources are in RRF order.")
+    if not rerank.get("enabled"):
+        return ("caption", "Re-ranking is off (RERANK_ENABLED=false): the sources are in RRF order.")
+    return None
+
+
+def source_caption(source):
+    parts = []
+    if source.get("rerank_score") is not None:
+        parts.append("Re-rank score {0:.2f}".format(source["rerank_score"]))
+    parts.append("Chunk {0}".format(source["chunk_id"]))
+    return " · ".join(parts)
 
 
 def badges(result):
@@ -113,10 +156,13 @@ def show_result(result, latency_seconds, kb_names, outcome=None, client=None):
     if sources:
         cited = sum(1 for source in sources if source["cited"])
         st.subheader("Sources ({0} shown to the model, {1} cited)".format(len(sources), cited))
+        note = rerank_note(result.get("rerank"))
+        if note is not None:
+            (st.warning if note[0] == "warning" else st.caption)(note[1])
         for source in ordered_sources(sources):
             with st.expander(source_title(source, kb_names)):
                 st.markdown(escape_markdown(source["snippet"]))
-                st.caption("Chunk {0}".format(source["chunk_id"]))
+                st.caption(source_caption(source))
 
     st.subheader("Token usage per call")
     st.dataframe([{

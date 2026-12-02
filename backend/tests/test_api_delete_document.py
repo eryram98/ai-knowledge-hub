@@ -18,6 +18,7 @@ for path in (APP_DIR, CURRENT_DIR):
 from fastapi.testclient import TestClient
 
 from indexing_fakes import FakeEmbedder, ephemeral_vector_index
+from retrieval_fakes import FakeReranker
 
 from api.api_app import create_app
 from ingestion.ingestion_artifact_repository import SQLiteArtifactRepository
@@ -58,7 +59,7 @@ class DeleteApiTestCase(unittest.TestCase):
         self.vector_index = ephemeral_vector_index(self)
         self.app = create_app(
             config=make_config(), status_repository=self.status_repository, upload_dir=self.upload_dir,
-            embedder=FakeEmbedder(), vector_index=self.vector_index,
+            embedder=FakeEmbedder(), vector_index=self.vector_index, reranker=FakeReranker(),
         )
         self.artifacts = self.app.state.artifact_repository
         self.keyword_index = self.app.state.keyword_index
@@ -132,6 +133,8 @@ class TestDeleteRemovesEverywhere(DeleteApiTestCase):
             for source in ("vector", "keyword"):
                 self.assertNotIn(doomed, {hit["document_id"] for hit in lists[source]}, source)
             self.assertIn(kept, {hit["document_id"] for hit in lists["vector"]})
+            reranked = search["reranked"] or []
+            self.assertNotIn(doomed, {hit["document_id"] for hit in reranked})
 
             # The other document's files and vectors are untouched.
             self.assertTrue(os.path.isdir(os.path.join(self.upload_dir, kept)))

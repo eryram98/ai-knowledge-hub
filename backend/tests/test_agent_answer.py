@@ -118,11 +118,23 @@ class TestAnswerQuestion(unittest.TestCase):
         self.assertEqual(result["sources"][1], {
             "number": 2, "chunk_id": "c2", "document_id": "doc-c2", "document": "pico.pdf",
             "page_start": 20, "page_end": 22, "kb_id": "hw_datasheets", "chunk_type": "text",
+            "rrf_rank": None, "rerank_score": None,
             "snippet": "Input voltage is 1.8 to 5.5 V.", "cited": True,
         })
         self.assertEqual([source["number"] for source in result["sources"]], [1, 2, 3])
         self.assertEqual([source["cited"] for source in result["sources"]], [True, True, False])
         self.assertEqual(result["sources"][2]["kb_id"], "it_policies")
+
+    def test_sources_carry_rrf_rank_and_rerank_score_without_changing_the_prompt(self):
+        # F7: re-ranked hits carry their RRF position and cross-encoder score; the prompt shows neither.
+        ranked = [dict(hit, rrf_rank=rank, rerank_score=score)
+                  for hit, rank, score in zip(HITS, (13, 1, 2), (7.25, 1.5, -3.0))]
+        llm = FakeLlm("Size [1].")
+        result = answer_question("q", ranked, llm, KB_NAMES)
+        self.assertEqual([(s["number"], s["rrf_rank"], s["rerank_score"]) for s in result["sources"]],
+                         [(1, 13, 7.25), (2, 1, 1.5), (3, 2, -3.0)])
+        self.assertEqual(llm.calls[0][0], build_answer_prompt("q", HITS, KB_NAMES))
+        self.assertNotIn("7.25", llm.calls[0][0])
 
     def test_no_answer_reply_sets_the_flag_and_cites_nothing(self):
         for reply in ("The knowledge base doesn't contain this.", "  the knowledge base doesn’t contain this \n",
