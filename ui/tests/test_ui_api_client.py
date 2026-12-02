@@ -108,6 +108,21 @@ class ApiClientSuccessTest(unittest.TestCase):
         self.assertEqual(client_with(handler).ask("why?"), {"answer": "42"})
         self.assertEqual(bodies, [{"question": "why?"}])
 
+    def test_search_sends_only_the_given_fields(self):
+        requests = []
+
+        def handler(request):
+            requests.append((request.url.path, json.loads(request.read())))
+            return httpx.Response(200, json={"merged": []})
+
+        api = client_with(handler)
+        self.assertEqual(api.search("gpio"), {"merged": []})
+        api.search("gpio", kb_ids=["hw_datasheets"], top_n=5, rerank=False)
+        self.assertEqual(requests, [
+            ("/search", {"query": "gpio"}),
+            ("/search", {"query": "gpio", "kb_ids": ["hw_datasheets"], "top_n": 5, "rerank": False}),
+        ])
+
     def test_evaluate_answer_sends_only_the_judge_fields(self):
         requests = []
 

@@ -101,7 +101,7 @@ copy .env.example .env    # then set GEMINI_API_KEY and check the KB IDs
 - Changing the embedding model means deleting `backend/instance/chroma/` and
   re-processing: the vector index refuses a collection built with another model.
 - The opt-in real-model test: `$env:RUN_MODEL_TESTS='1'` then
-  `.venv\Scripts\python -m unittest discover -s backend	ests -p test_indexing_model_integration.py`.
+  `.venv\Scripts\python -m unittest discover -s backend\tests -p test_indexing_model_integration.py`.
 
 The last command starts the API at `http://127.0.0.1:8000`, with interactive docs at
 `/docs`. The background worker starts and stops with it. Run **one process only**: no
@@ -116,6 +116,15 @@ re-upload them to process again. An embedding or indexing error fails the docume
 document is processed and stored with it; `scripts\seed_corpus.py --strategy baseline` reseeds with the baseline.
 Every document also gets a rule-based recommendation (shown on the Documents page). `scripts\index_stats.py` prints
 chunk and table-chunk counts and the index size on disk. Method, numbers and limitations: `docs/TABLE_CHALLENGE.md`.
+
+**Re-ranking (F7).** `RERANK_ENABLED` (default true) and `RERANK_CANDIDATES` (1-100, default 20) in `.env`. RRF keeps
+its top `RERANK_CANDIDATES`; the cross-encoder `cross-encoder/ms-marco-MiniLM-L-6-v2` (a code constant, CPU, through
+sentence-transformers) scores each (question, chunk) pair, and `/ask` sends the best 10 to the model. The model
+(about 90 MB) downloads into the Hugging Face cache on first use and loads once per process on the first query
+(about 2-12 s); after that `HF_HUB_OFFLINE=1` works. If it fails, `/ask` uses the RRF order and says so
+(`rerank.error`). It adds about 1.1 s per query (median, warm, 2026-12-01). Opt-in real-model test:
+`$env:RUN_MODEL_TESTS='1'` then `.venv\Scripts\python -m unittest discover -s backend\tests -p test_retrieval_reranker_model.py`.
+Numbers: `docs/TABLE_CHALLENGE.md`, "Re-ranking (F7)".
 
 **UI (F5).** The Streamlit command above opens `http://localhost:8501` with two pages,
 Documents and Ask. It reads `API_BASE_URL` from `.env` (default `http://127.0.0.1:8000`) and
@@ -152,9 +161,9 @@ and `batch_limit_exceeded` → 400; `not_found` → 404; `file_too_large` → 41
 | `GET /documents/status?document_id=a&document_id=b` | Batch status: counts, progress, `missing_document_ids` |
 | `GET /documents/{id}` | Status, timestamps, `failure_code`, `failure_reason` and history. F8/F9 (also on every `GET /documents` entry): `chunking_strategy` (applied), `recommended_strategy`, `recommendation_reason`, `structure` `{page_count, table_count, table_char_share, heading_density, avg_line_length}`, `chunk_count`, `table_chunk_count`; all null until the document is processed |
 | `GET /kbs` | `{kbs: [{kb_id, name, description, counts: {queued, processing, success, failed}, total}]}` in config order. `name` and `description` come from `config/kb_descriptions.json` (F4). |
-| `POST /search` (JSON: `query`, optional `kb_ids` (default: every configured KB), `top_k` 1-100 (default `RETRIEVAL_TOP_K`, 20), `top_n` 1-100 (default 10), `chunker` (default null = each document's own chunks, whatever strategy processed it; a name searches only that chunker)) | Debug retrieval evidence, no LLM (F3): `{query, kb_ids, chunker, top_k, top_n, results: {kb_id: {vector: [...], keyword: [...]}}, merged, merge_error}`. A hit is `{chunk_id, rank, score, source, text, document_id, original_filename, page_start, page_end, kb_id, chunk_type}`, from `success` documents only. `merged` is `merge_ranked_lists` over every KB's two lists. If the merge raises, `merged` is null and `merge_error` holds the canonical error (`not_implemented` until RRF exists), still with 200 and the raw lists. |
+| `POST /search` (JSON: `query`, optional `kb_ids` (default: every configured KB), `top_k` 1-100 (default `RETRIEVAL_TOP_K`, 20), `top_n` 1-100 (default 10), `chunker` (default null = each document's own chunks, whatever strategy processed it; a name searches only that chunker), `rerank` (default `RERANK_ENABLED`)) | Debug retrieval evidence, no LLM (F3): `{query, kb_ids, chunker, top_k, top_n, results: {kb_id: {vector: [...], keyword: [...]}}, merged, merge_error}`. A hit is `{chunk_id, rank, score, source, text, document_id, original_filename, page_start, page_end, kb_id, chunk_type}`, from `success` documents only. `merged` is `merge_ranked_lists` over every KB's two lists. If the merge raises, `merged` is null and `merge_error` holds the canonical error (`not_implemented` until RRF exists), still with 200 and the raw lists. F7: when re-ranking, `merged` holds max(`top_n`, `RERANK_CANDIDATES`) hits in RRF order, and `reranked` the best `top_n` by cross-encoder score, each hit with `rrf_rank`, `rerank_score` and `rerank_rank` (null when re-ranking is off or failed); `rerank` = `{enabled, applied, model, candidates, top_n, latency_ms, error}`. |
 | `POST /evaluate/answer` (JSON: `question`, `answer`, optional `sources` `[{number, chunk_id, cited}]` from `/ask`, optional `expected_answer`) | F11: the Judge Agent scores the answer against the full text of the cited chunks (every given chunk if none is cited): `{faithfulness, answer_relevancy, unsupported_claims, reason, judge_error, attempts, judged_chunk_ids, missing_chunk_ids, usage}`. Scores are 1-5. A judge reply that is still unusable after one retry gives 200 with `judge_error` set and null scores. Unknown chunk IDs are listed in `missing_chunk_ids`. 400 for a blank question or answer; 503 `llm_unavailable`; 500 for other LLM errors. Thinking level `GEMINI_JUDGE_THINKING` (default `low`). |
-| `POST /ask` (JSON: `question`, 1-2000 chars) | F4: `route()` → retrieval for the routed KBs (`RETRIEVAL_TOP_K` per list) → `merge_ranked_lists` (top 10) → grounded answer. `{question, answer, no_answer, off_topic, sources: [{number, chunk_id, document_id, document, page_start, page_end, kb_id, chunk_type, snippet, cited}], kb_ids, route_reason, routing_fallback, usage: {input_tokens, output_tokens, calls: [{step, model, input_tokens, output_tokens}]}}`. Off-topic (no KB routed): an answer listing the KB descriptions, no retrieval and no answer call. No hits: the no-answer sentence without an answer call. 501 `not_implemented` until `route()` exists; 503 `llm_unavailable` when the LLM stays rate-limited or unavailable after the retries; 500 if `route()` breaks its contract or the LLM call fails otherwise. |
+| `POST /ask` (JSON: `question`, 1-2000 chars) | F4: `route()` → retrieval for the routed KBs (`RETRIEVAL_TOP_K` per list) → `merge_ranked_lists` (top 10; F7: top `RERANK_CANDIDATES`, then the cross-encoder keeps the best 10) → grounded answer. `{question, answer, no_answer, off_topic, sources: [{number, chunk_id, document_id, document, page_start, page_end, kb_id, chunk_type, rrf_rank, rerank_score, snippet, cited}], kb_ids, route_reason, routing_fallback, rerank: {enabled, applied, model, candidates, top_n, latency_ms, error}, usage: {input_tokens, output_tokens, calls: [{step, model, input_tokens, output_tokens}]}}`. Off-topic (no KB routed): an answer listing the KB descriptions, no retrieval and no answer call. No hits: the no-answer sentence without an answer call. 501 `not_implemented` until `route()` exists; 503 `llm_unavailable` when the LLM stays rate-limited or unavailable after the retries; 500 if `route()` breaks its contract or the LLM call fails otherwise. |
 
 **Data layout.**
 - `data/corpus/<kb_id>/`: public documents, downloaded by hand. Git-ignored.
@@ -213,7 +222,7 @@ decision in the oral Q&A; `docs/FINAL_PLAN.md` lists, per phase, what Ethan must
 | Embeddings and indexing | bge-small embeddings, per-KB Chroma collection, per-KB BM25 index | No | Ethan | F2 |
 | Retrieval plumbing | per-KB vector and keyword search returning separate ranked lists | No | Ethan | F3 |
 | Hybrid merge (RRF) | merge the two ranked lists | Yes (Ethan wrote it) | Ethan | Done (F3) |
-| Re-ranking | re-rank the merged list with a local cross-encoder | Was yes; Claude builds | Ethan | F7 (Phase 3) |
+| Re-ranking | re-rank the merged list with a local cross-encoder | Was yes; Claude built | Ethan | Done (F7) |
 | Query routing | pick the KB or KBs for a question | Was yes; Claude wrote it to Ethan's design | Ethan | Done (F4); skip disabled KBs and fix the 3+ KB fallback in Phase 4 |
 | Agent and LLM | provider interface (Gemini by default), grounded prompt, no-answer path | No | Ethan | F4 |
 | API | FastAPI endpoints for upload, status, inventory and ask | No | Ethan | F1, F4 |
@@ -258,7 +267,8 @@ commit.
 - **Table Challenge** (F8): hit@5 and context recall on the `table` questions, chunk count,
   table chunk count and index size on disk, baseline against `table_aware`.
 - **Re-ranking** (F7): hit@5 and context recall with and without re-ranking, plus the latency
-  it adds per query.
+  it adds per query. Hit@10 (the expected document among the 10 sources the model sees) is reported
+  beside them as a diagnostic, because re-ranking can move a source from the top 5 to #6-#10.
 
 ## 6. Features in order
 

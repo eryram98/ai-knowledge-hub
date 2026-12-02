@@ -10,6 +10,48 @@ entries go at the top of the "Session log (archived)" section below this line.
 
 New entries go here, newest first. The snapshot below keeps its own older session log.
 
+### 2026-12-01: F7 re-ranking (branch `ethan/f7-rerank`, from `main` `510b1ea`)
+
+- Built `retrieval/retrieval_reranker.py` (`Reranker`, `CrossEncoderReranker`, `rerank`, `rank_candidates`),
+  `RERANK_ENABLED`/`RERANK_CANDIDATES`, re-ranking in `/ask` and `/search`, `rrf_rank`/`rerank_score` on sources,
+  the Ask page's "RRF #13 → #1" labels, `ApiClient.search`, and re-rank fields plus a warm-up `/search` in
+  `run_eval.py`. Code commit `507ec43`. No schema or vector-store change, no new dependency, prompts untouched.
+- Checks: backend 486 OK (6 skipped: the two opt-in model files), UI 59 OK, scripts 51 OK, Ruff clean. Opt-in
+  `test_retrieval_reranker_model.py` run once with `RUN_MODEL_TESTS=1`: 3 OK (26.8 s, including the download).
+- Model download: `cross-encoder/ms-marco-MiniLM-L-6-v2` (about 90 MB) into the Hugging Face cache on the first
+  opt-in model test; after that, the model loaded in a subprocess with `HF_HUB_OFFLINE=1` (test passes).
+- Free `/search` check before the eval (no LLM, 14 on-topic questions on their expected KBs, 3 passes): retrieval
+  hit@5 RRF 14/14 vs re-ranked 12/14; re-rank latency median 1,091 ms (642-2,174 ms, n=42); cold first call 12.3 s
+  wall (model load).
+- Eval (Ethan approved 146 calls; API restarted between modes, `HF_HUB_OFFLINE=1`, `--pause 8`, no errors, no
+  judge retries): runs `eval_20261201_214532` (OFF full), `_214740` (OFF table x2), `_215050` (ON full),
+  `_215308` (ON table x2). 204,810 tokens in all.
+- q04 per run: OFF no-answer 3/3 (relevancy 3, 1, 5: the judge again disagrees with itself on the same decline);
+  ON "For a criminal investigation, the UTD Attorney is the authorized approver to request a user's data [9]."
+  3/3, faithfulness 5 and relevancy 5 each time; the table chunk was source [9] (RRF #13, score 1.15) every time.
+- Per-KB re-rank latency on `/ask`: it_policies 652-777 ms, hw_datasheets 1,024-1,828 ms (datasheet chunks are
+  longer, and the model reads up to 512 tokens per pair). `/ask` end-to-end median 1.41 s OFF, 2.42 s ON.
+- Decision details (F7 build, Claude): the cross-encoder sees chunk text only (adding the document name was not
+  tried: it would change what is measured after seeing the result); scores are the model's raw logits (only the
+  order matters); equal scores keep RRF order, NaN sorts last; the reranker object is created at startup and the
+  model loads on the first re-ranked query, the same as the embedder (FINAL_PLAN Phase 5 adds the warm-up); a model
+  failure is logged and `/ask` answers in RRF order with `rerank.error` set (a demo shouldn't fail because the HF
+  cache is missing; the eval records `rerank_applied` so a silent fallback shows); `/search` keeps `merged` as the
+  RRF list (now all candidates when re-ranking, so an RRF #13 is visible) and adds `reranked`, plus a per-request
+  `rerank` override for before/after without a restart; `/ask` has no override (config only), so the two modes ran
+  on two API starts; hit@5 and the pass rule were kept as defined in Phase 2, and hit@10 (expected document among
+  the 10 sources the model sees) is reported beside them as a diagnostic only, 14/14 in both modes.
+- Test changes: `make_retrieval_config` in `test_api_search.py` now fixes re-ranking off (those tests check the RRF
+  path, and without an injected reranker the app would load the real model); the delete test injects
+  `FakeReranker` and also checks the deleted document is absent from `reranked`; the exact-dict sources test in
+  `test_agent_answer.py` gained `rrf_rank`/`rerank_score` (still exact equality); `as_dict` test lists the new keys.
+  None is weaker.
+- Moved from PROGRESS.md's evaluation table (superseded 8-question set):
+
+  | Date | Commit | Eval set size | Routing accuracy | Hit@5 | Context recall | Faithfulness | Answer relevancy | Notes |
+  |---|---|---|---|---|---|---|---|---|
+  | 2026-10-22 | 0ec3924-dirty | 8 | 100% (8/8) | 86% (6/7) | not measured | not run | not run | 24624 tokens; latency median 1.8 s, max 13.0 s; asked 14:36:08-14:36:32 local; q04 missed: top 5 were all `policy-utdbp3096.pdf`, so no-answer |
+
 ### 2026-12-01: F8 Table Challenge + F9 recommendation (branch `ethan/f8-tables`, from `main` `d1ea50f`)
 
 - Built `TableAwarePdfExtractor` (pdfplumber 0.11.10), `TableSafeChunker`, `INGESTION_CHUNKING_STRATEGY` (default `table_aware`), the F9 `StructureAnalyzer`, `chunk_type`, `/documents` strategy fields, the Documents-page strategy table, `seed_corpus.py --strategy`, `run_eval.py --tag/--repeat/--ids/--pause` with pass rates, `index_stats.py`. Schema: 3 columns (Ethan approved), dev DB reseeded twice.

@@ -19,6 +19,11 @@ routed KBs, merges with RRF and answers from the merged chunks with the LLM
 
 POST /evaluate/answer (F11) scores one answer with the Judge Agent against the
 full text of the chunks it cites.
+
+Re-ranking (F7): with RERANK_ENABLED (default true), /ask and /search take the
+RRF top RERANK_CANDIDATES (20), score them with the cross-encoder on
+app.state.reranker and keep the best 10. The model loads on the first query,
+like the embedder. If it fails, the RRF order is used and the response says so.
 """
 
 import logging
@@ -79,6 +84,7 @@ from ingestion.ingestion_upload_service import IngestionUploadService, UploadFil
 from ingestion.ingestion_worker import start_background_worker
 from retrieval import retrieval_merge
 from retrieval.retrieval_config import RetrievalConfig
+from retrieval.retrieval_reranker import CrossEncoderReranker, rank_candidates
 from retrieval.retrieval_retriever import SOURCE_KEYWORD, SOURCE_VECTOR, Retriever
 
 LOGGER = logging.getLogger(__name__)
@@ -115,6 +121,7 @@ class SearchRequest(BaseModel):
         None, max_length=100,
         description="Search only this chunker's chunks; omitted means each document's own chunks (F8)",
     )
+    rerank: Optional[bool] = Field(None, description="Re-rank the RRF results (F7); omitted means RERANK_ENABLED")
 
 
 class AskRequest(BaseModel):
@@ -137,7 +144,8 @@ class EvaluateAnswerRequest(BaseModel):
 
 def create_app(config=None, status_repository=None, artifact_repository=None, upload_dir=None,
                worker_join_timeout=DEFAULT_WORKER_JOIN_TIMEOUT_SECONDS, embedder=None, vector_index=None,
-               keyword_index=None, retrieval_config=None, llm=None, agent_config=None, kb_infos=None):
+               keyword_index=None, retrieval_config=None, llm=None, agent_config=None, kb_infos=None,
+               reranker=None):
     """Build the API. Every argument is injectable so tests can use a temp DB, upload dir and indexes.
 
     The artifact repository defaults to the status repository's database file,
@@ -146,7 +154,8 @@ def create_app(config=None, status_repository=None, artifact_repository=None, up
     bge-small, which loads on the first document or search, not at startup.
     The LLM defaults to the LLM_PROVIDER provider (no call until the first
     /ask), and kb_infos to the KB descriptions file; a configured KB without
-    a description is a ValueError.
+    a description is a ValueError. The reranker defaults to the cross-encoder,
+    which loads on the first re-ranked query (F7).
     """
     config = config if config is not None else IngestionConfig()
     retrieval_config = retrieval_config if retrieval_config is not None else RetrievalConfig()
@@ -172,6 +181,7 @@ def create_app(config=None, status_repository=None, artifact_repository=None, up
     keyword_index = keyword_index if keyword_index is not None else BM25KeywordIndex(artifact_repository)
     indexer = DocumentIndexer(embedder, vector_index, keyword_index)
     retriever = Retriever(embedder, vector_index, keyword_index, artifact_repository, top_k=retrieval_config.top_k)
+    reranker = reranker if reranker is not None else CrossEncoderReranker()
     upload_root = os.path.abspath(upload_dir if upload_dir is not None else DEFAULT_UPLOAD_DIR)
     os.makedirs(upload_root, exist_ok=True)
 
@@ -235,6 +245,7 @@ def create_app(config=None, status_repository=None, artifact_repository=None, up
     app.state.indexer = indexer
     app.state.retrieval_config = retrieval_config
     app.state.retriever = retriever
+    app.state.reranker = reranker
     app.state.agent_config = agent_config
     app.state.kb_infos = kb_infos
     app.state.llm = llm
@@ -374,12 +385,17 @@ def create_app(config=None, status_repository=None, artifact_repository=None, up
 
     @app.post("/search")
     def search(request: SearchRequest):
-        """Retrieval evidence for a query: per KB, the raw vector and keyword lists, plus the merged list.
+        """Retrieval evidence: per KB, the raw vector and keyword lists, the RRF list and the re-ranked list.
 
-        A debug endpoint (no LLM). The merged list comes from
-        merge_ranked_lists over every KB's two lists; if the merge fails or is
-        not implemented yet, "merged" is null, "merge_error" holds the
-        canonical error, and the raw lists are still returned.
+        A debug endpoint (no LLM). "merged" is merge_ranked_lists over every
+        KB's two lists, in RRF order: top_n hits, or max(top_n,
+        RERANK_CANDIDATES) when re-ranking, so every candidate shows. With
+        re-ranking (request "rerank", default RERANK_ENABLED), "reranked" is the
+        best top_n candidates by cross-encoder score, each with rrf_rank,
+        rerank_score and rerank_rank; "rerank" says what happened. If the merge
+        fails or is not implemented yet, "merged" and "reranked" are null,
+        "merge_error" holds the canonical error, and the raw lists are still
+        returned.
         """
         query = request.query.strip()
         if not query:
@@ -399,15 +415,17 @@ def create_app(config=None, status_repository=None, artifact_repository=None, up
                 if kb_id not in kb_ids:
                     kb_ids.append(kb_id)
         top_k = request.top_k if request.top_k is not None else retrieval_config.top_k
+        rerank_enabled = request.rerank if request.rerank is not None else retrieval_config.rerank_enabled
 
         results = retriever.retrieve_many(kb_ids, query, chunker=request.chunker, top_k=top_k)
         ranked_lists = []
         for kb_id in kb_ids:
             ranked_lists.append(results[kb_id][SOURCE_VECTOR])
             ranked_lists.append(results[kb_id][SOURCE_KEYWORD])
-        merged, merge_error = None, None
+        merged, merge_error, reranked = None, None, None
         try:
-            merged = retrieval_merge.merge_ranked_lists(ranked_lists, top_n=request.top_n)
+            merged = retrieval_merge.merge_ranked_lists(
+                ranked_lists, top_n=_candidate_count(request.top_n, rerank_enabled, retrieval_config))
         except NotImplementedError:
             merge_error = build_ingestion_error(
                 ERROR_NOT_IMPLEMENTED, details="merge_ranked_lists (RRF) is not implemented yet")
@@ -416,15 +434,22 @@ def create_app(config=None, status_repository=None, artifact_repository=None, up
             merge_error = build_ingestion_error(ERROR_INTERNAL_FAILURE, details="merge_ranked_lists failed")
         if merge_error is not None:
             merge_error.setdefault("details", None)
+        hits, rerank_info = rank_candidates(reranker, rerank_enabled, query, merged or [], request.top_n)
+        if rerank_info["applied"]:
+            reranked = hits
         return {
             "query": query, "kb_ids": kb_ids, "chunker": request.chunker, "top_k": top_k, "top_n": request.top_n,
-            "results": results, "merged": merged, "merge_error": merge_error,
+            "results": results, "merged": merged, "merge_error": merge_error, "reranked": reranked,
+            "rerank": rerank_info,
         }
 
     @app.post("/ask")
     def ask(request: AskRequest):
-        """Route the question, retrieve from the routed KBs, merge, and answer from the merged chunks only.
+        """Route the question, retrieve from the routed KBs, merge, re-rank, and answer from those chunks only.
 
+        RRF keeps RERANK_CANDIDATES hits, the cross-encoder keeps the best
+        ASK_TOP_N (F7; with RERANK_ENABLED off, the RRF top ASK_TOP_N). Each
+        source carries rrf_rank and rerank_score; "rerank" says what happened.
         An off-topic question (no KB routed) gets a reply listing what the KBs
         cover, with no retrieval and no answer call. 501 not_implemented until
         route() exists; 503 llm_unavailable when the LLM stays rate-limited.
@@ -444,17 +469,21 @@ def create_app(config=None, status_repository=None, artifact_repository=None, up
                 raise ApiError(build_ingestion_error(
                     ERROR_NOT_IMPLEMENTED, details="route() (query routing) is not implemented yet"))
             kb_ids, reason, fallback = _checked_routing(routing, config.allowed_kb_ids)
+            rerank_enabled = retrieval_config.rerank_enabled
             if kb_ids:
                 results = retriever.retrieve_many(kb_ids, question)
                 ranked_lists = []
                 for kb_id in kb_ids:
                     ranked_lists.append(results[kb_id][SOURCE_VECTOR])
                     ranked_lists.append(results[kb_id][SOURCE_KEYWORD])
-                merged = retrieval_merge.merge_ranked_lists(ranked_lists, top_n=ASK_TOP_N)
+                merged = retrieval_merge.merge_ranked_lists(
+                    ranked_lists, top_n=_candidate_count(ASK_TOP_N, rerank_enabled, retrieval_config))
+                hits, rerank_info = rank_candidates(reranker, rerank_enabled, question, merged, ASK_TOP_N)
                 recorder.step = "answer"
-                answer = answer_question(question, merged, recorder, kb_names,
+                answer = answer_question(question, hits, recorder, kb_names,
                                          thinking=agent_config.answer_thinking)
             else:
+                _hits, rerank_info = rank_candidates(reranker, rerank_enabled, question, [], ASK_TOP_N)
                 answer = {"answer": off_topic_answer(kb_infos), "no_answer": True, "sources": []}
         except LlmUnavailableError as exc:
             LOGGER.warning("LLM unavailable during /ask (%s step): %s", recorder.step, exc)
@@ -472,6 +501,7 @@ def create_app(config=None, status_repository=None, artifact_repository=None, up
             "kb_ids": kb_ids,
             "route_reason": reason,
             "routing_fallback": fallback,
+            "rerank": rerank_info,
             "usage": recorder.usage(),
         }
 
@@ -518,6 +548,13 @@ def create_app(config=None, status_repository=None, artifact_repository=None, up
                     missing_chunk_ids=missing, usage=recorder.usage())
 
     return app
+
+
+def _candidate_count(top_n, rerank_enabled, retrieval_config):
+    """How many RRF hits to keep: top_n, or max(top_n, RERANK_CANDIDATES) for the cross-encoder to choose from."""
+    if not rerank_enabled:
+        return top_n
+    return max(top_n, retrieval_config.rerank_candidates)
 
 
 def _checked_routing(routing, configured_kb_ids):

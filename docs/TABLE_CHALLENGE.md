@@ -178,7 +178,64 @@ Table from Process_UserData.pdf, page 1
 
 **Conclusion.** F8 made the right chunk findable and self-explaining. What is left is a ranking problem,
 which is what F7 is for: the cross-encoder reads question and chunk together, over the RRF top 20, and the
-table chunk is inside that top 20 (#13). Re-check q04 after F7.
+table chunk is inside that top 20 (#13). F7's result is in the next section.
+
+## Re-ranking (F7): q04 before and after
+
+Measured 2026-12-01 on `ethan/f7-rerank` (code `507ec43`), same dev DB (`table_aware`, 207 chunks), same 15
+questions. Re-ranking off = `RERANK_ENABLED=false` (the RRF top 10 go to the model, as above). On = RRF keeps its top
+20, the cross-encoder `cross-encoder/ms-marco-MiniLM-L-6-v2` (CPU) scores each (question, chunk) pair, and the best 10
+go to the model in that order. Each mode: one full run with the judge, plus the 5 table questions twice more.
+
+**q04, where its chunks sit** (the same in all 3 runs per mode; retrieval is deterministic):
+
+| | Table chunk (`Process_UserData.pdf`, the approvals table) | Top 5 sources | Answer |
+|---|---|---|---|
+| Off (RRF) | RRF #13: not among the 10 the model sees | 4 × `policy-utdbp3096.pdf` + the process-steps text chunk of `Process_UserData.pdf` (#2) | "The knowledge base doesn't contain this." **3/3** |
+| On | RRF #13 → **#9** (score 1.15): the model sees it as source [9] | 5 × `policy-utdbp3096.pdf` (scores 3.36 to 1.88); the process-steps chunk falls out of the top 10 | "For a criminal investigation, the UTD Attorney is the authorized approver to request a user's data [9]." **3/3**, faithfulness 5, relevancy 5 |
+
+So the target case works: the cross-encoder read the question with the table chunk, which RRF had ranked low
+because BM25 never found it, and lifted it into the model's context. The answer names the approver and cites the
+table. It did not lift it to #1: the cross-encoder still scores the long policy's prose ("user", "data", "request")
+higher, and a Markdown table is unlike the web passages it was trained on.
+
+**What that costs on the metrics.** hit@5 counts the top 5 sources' documents. With re-ranking, q04's document is at
+#9, so q04 is now a MISS although it is answered; the pass rule needs hit@5, so q04 still "fails" 0/3. q07 (two KBs)
+is the same: the cross-encoder puts eight policy chunks above the two Pico W chunks (#9, #10), and the answer still
+covers both parts (citing #10). hit@10 (is the expected document among the 10 the model sees) is 14/14 in both modes. The metric and pass
+rule were fixed before this run and are not changed after seeing the results.
+
+| Run | Hit@5 | Context recall | Hit@10 | Faithfulness | Answer relevancy | Passed (full run) | Table questions: hit@5 / passed, 3 runs each |
+|---|---|---|---|---|---|---|---|
+| Re-ranking off | 14/14 | 1.00 | 14/14 | 5.00 (n=14) | 4.86 (n=14) | 14/15 | 15/15 / 12/15 (q04 0/3, no-answer) |
+| **Re-ranking on** | 12/14 | 0.89 | 14/14 | 5.00 (n=14) | 5.00 (n=14) | 13/15 | 12/15 / 12/15 (q04 0/3, answered but hit@5 MISS) |
+
+Routing 15/15 in both. q09, q10, q11 and q14 pass 3/3 in both modes; q11's table chunk (product guide) moves from RRF
+#5 to #1.
+
+**Latency** (warm: the eval's first call is a `/search` that loads the model). Re-ranking adds a median **1,097 ms**
+per `/ask` (n=14, max 1,828 ms; the table runs: median 1,029 ms, n=10). By KB: it_policies 0.65-0.78 s,
+hw_datasheets 1.0-1.8 s, because datasheet chunks are longer and the model reads up to 512 tokens per pair. `/ask`
+end to end: median 1.4 s off, 2.4 s on (Gemini's own time varies more than that). A free `/search`-only check of the
+14 questions, 3 times each, gave a median of 1,091 ms (642-2,174 ms). The first query after a start loads the model:
+about 2 s when the files are in the disk cache, 12 s on the first start (that call also loaded the embedder).
+
+**Takeaway for the demo.** Re-ranking stays on (`RERANK_ENABLED=true`, the default): it answers the table question
+that both earlier rows could not answer, and the Ask page shows the move as "RRF #13 → #9". The honest caveat:
+hit@5 drops from 14/14 to 12/14, because the cross-encoder prefers the long policy's prose to table and short
+datasheet chunks; both lost hits are still in the model's top 10 and answered.
+
+Reproduce (API from the repo root, `HF_HUB_OFFLINE=1` once the model is cached; restart between modes):
+
+```powershell
+$env:RERANK_ENABLED='false'   # then start the API
+.venv\Scripts\python scripts\run_eval.py --judge --pause 8 --label RERANK-OFF                                  # 43 calls
+.venv\Scripts\python scripts\run_eval.py --judge --tag table --repeat 2 --pause 8 --no-progress                 # 30 calls
+$env:RERANK_ENABLED='true'    # restart the API, then the same two commands with --label RERANK-ON
+```
+
+Run files: `data/eval/runs/eval_20261201_214532.json`, `_214740` (off), `_215050`, `_215308` (on). Each source in them
+carries `rrf_rank`, `rerank_score` and `chunk_type`.
 
 ## q10 before and after (table split across pages 14-15)
 

@@ -68,6 +68,17 @@ class ApiClient:
     def ask(self, question):
         return self._request("POST", "/ask", ui_config.ASK_TIMEOUT_SECONDS, json={"question": question})
 
+    def search(self, query, kb_ids=None, top_n=None, rerank=None):
+        """POST /search (no LLM): raw lists, the RRF list, the re-ranked list and what re-ranking did (F7).
+
+        Omitted arguments use the API's defaults. The eval script calls it once to warm up the models.
+        """
+        body = {"query": query}
+        for key, value in (("kb_ids", kb_ids), ("top_n", top_n), ("rerank", rerank)):
+            if value is not None:
+                body[key] = value
+        return self._request("POST", "/search", ui_config.ASK_TIMEOUT_SECONDS, json=body)
+
     def evaluate_answer(self, question, answer, sources, expected_answer=None):
         """Judge one answer (F11). sources: /ask sources; only number, chunk_id and cited are sent.
 

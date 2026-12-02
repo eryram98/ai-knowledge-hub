@@ -43,9 +43,14 @@ def make_config():
     return config
 
 
-def make_retrieval_config(top_k=20):
+def make_retrieval_config(top_k=20, rerank_enabled=False, rerank_candidates=20):
+    """Fixed values, so a local .env can't change the tests. Re-ranking is off by default here: these tests
+    check the RRF path, and an app without an injected reranker would load the real cross-encoder.
+    test_api_rerank.py covers re-ranking with a fake reranker."""
     retrieval_config = RetrievalConfig()
     retrieval_config.top_k = top_k
+    retrieval_config.rerank_enabled = rerank_enabled
+    retrieval_config.rerank_candidates = rerank_candidates
     return retrieval_config
 
 

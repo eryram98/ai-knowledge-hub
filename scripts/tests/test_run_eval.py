@@ -294,6 +294,78 @@ class ProgressRowTest(unittest.TestCase):
         self.assertLess(second.index("| second |"), second.index("| first |"))
 
 
+def reranked(base, applied=True, latency_ms=400.0, enabled=True):
+    """base with F7 fields: an /ask "rerank" block and rrf_rank/rerank_score per source."""
+    result = dict(base, rerank={"enabled": enabled, "applied": applied, "model": "ce", "candidates": 20,
+                                "top_n": 10, "latency_ms": latency_ms if applied else None, "error": None})
+    result["sources"] = [dict(source, rrf_rank=13 - index, rerank_score=2.5 if applied else None,
+                              chunk_type="table" if index == 0 else "text")
+                         for index, source in enumerate(base["sources"])]
+    return result
+
+
+class RerankTest(unittest.TestCase):
+    def test_each_run_records_rerank_fields_and_source_ranks(self):
+        client = EvaluateTest.Client([reranked(response(["hw"], ["a.pdf", "b.pdf"]), latency_ms=412.0)])
+        lines = []
+        results = run_eval.evaluate(client, [SINGLE], out=lines.append)
+        result = results[0]
+        self.assertEqual((result["rerank_enabled"], result["rerank_applied"], result["rerank_latency_ms"]),
+                         (True, True, 412.0))
+        self.assertEqual(result["sources"][0], {"number": 1, "document": "a.pdf", "page_start": None,
+                                                "chunk_type": "table", "rrf_rank": 13, "rerank_score": 2.5,
+                                                "cited": True})
+        self.assertIn("rerank 412 ms", lines[0])
+
+    def test_older_api_and_errors_have_no_rerank_values(self):
+        client = EvaluateTest.Client([response(["hw"], ["a.pdf"]), ApiClientError("api", "down", code="x")])
+        results = run_eval.evaluate(client, [SINGLE, SINGLE], out=lambda _l: None)
+        for result in results:
+            self.assertIsNone(result["rerank_enabled"])
+            self.assertIsNone(result["rerank_latency_ms"])
+        self.assertEqual(results[1]["sources"], [])
+        summary = run_eval.summarize(results)
+        self.assertEqual(summary["rerank"], "unknown")
+        self.assertEqual(run_eval.rerank_label(summary), "unknown")
+        self.assertNotIn("re-rank", run_eval.progress_row(summary, "2026-12-02", "abc"))
+
+    def test_summary_median_and_label_on_and_off(self):
+        on = EvaluateTest.Client([reranked(response(["hw"], ["a.pdf"]), latency_ms=ms)
+                                  for ms in (300.0, 500.0, 900.0)] + [reranked(response([]), applied=False)])
+        summary = run_eval.summarize(run_eval.evaluate(on, [SINGLE, SINGLE, SINGLE, OFF], out=lambda _l: None))
+        self.assertEqual((summary["rerank"], summary["rerank_applied"]), ("on", 3))
+        self.assertEqual((summary["rerank_latency_median_ms"], summary["rerank_latency_max_ms"]), (500.0, 900.0))
+        self.assertEqual(run_eval.rerank_label(summary), "on, applied 3/4, median 500 ms (max 900 ms)")
+        self.assertIn("Re-ranking", " ".join(run_eval.summary_table(summary)))
+        self.assertIn("re-rank on, applied 3/4", run_eval.progress_row(summary, "2026-12-02", "abc"))
+
+        off = EvaluateTest.Client([reranked(response(["hw"], ["a.pdf"]), applied=False, enabled=False)])
+        summary = run_eval.summarize(run_eval.evaluate(off, [SINGLE], out=lambda _l: None))
+        self.assertEqual(run_eval.rerank_label(summary), "off")
+        self.assertIsNone(summary["rerank_latency_median_ms"])
+
+    def test_warm_up_reports_what_the_search_did(self):
+        cases = [
+            ({"rerank": {"enabled": True, "applied": True, "latency_ms": 10712.0, "error": None}},
+             "first call 10712 ms"),
+            ({"rerank": {"enabled": False, "applied": False, "error": None}}, "re-ranking off"),
+            ({"rerank": {"enabled": True, "applied": False, "error": {"details": "Re-ranking failed"}}}, "FAILED"),
+            ({"merged": []}, "reports no re-ranking"),
+            (ApiClientError("connection", "no api"), "failed"),
+        ]
+        for outcome, expected in cases:
+            with self.subTest(expected=expected):
+                client = mock.Mock()
+                if isinstance(outcome, Exception):
+                    client.search.side_effect = outcome
+                else:
+                    client.search.return_value = outcome
+                printed = []
+                run_eval.warm_up(client, "q?", out=printed.append)
+                client.search.assert_called_once_with("q?")
+                self.assertIn(expected, printed[0])
+
+
 class MainTest(unittest.TestCase):
     def test_declining_makes_no_ask_calls(self):
         with mock.patch.object(run_eval, "ApiClient") as client_class, \
@@ -342,6 +414,9 @@ class MainTest(unittest.TestCase):
         self.assertEqual("BASELINE", run["label"])
         self.assertEqual(5.0, run["summary"]["faithfulness"])
         self.assertEqual(5, run["results"][0]["faithfulness"])
+        # One /search warms the models up before the timed question.
+        names = [call[0] for call in client_class.return_value.method_calls]
+        self.assertLess(names.index("search"), names.index("ask"))
 
 
 if __name__ == "__main__":

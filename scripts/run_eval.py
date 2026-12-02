@@ -10,6 +10,9 @@ first 5 sources), context recall (the share of expected sources among them), the
 With --judge (off by default) each on-topic answer also goes to POST /evaluate/answer, and the Judge
 Agent's Faithfulness and Answer Relevancy (1-5) are recorded; a judge failure is recorded, never fatal.
 Each run of a question also gets passed (see passed()); with --repeat the summary shows a pass rate.
+F7: each run records what re-ranking did (/ask's "rerank": on or off, applied, its latency) and every
+source's RRF rank and re-rank score. Before the first question one POST /search (no LLM) loads the
+embedder and the cross-encoder, so the recorded latencies are warm.
 
 It prints a summary table, saves the run under data/eval/runs/ (git-ignored) and adds one row to the
 Evaluation table in docs/PROGRESS.md.
@@ -118,6 +121,22 @@ def total_tokens(response):
     return (usage.get("input_tokens") or 0) + (usage.get("output_tokens") or 0)
 
 
+def compact_sources(response):
+    """What the run file keeps per source: enough to see where a chunk ranked before and after re-ranking."""
+    return [{key: source.get(key) for key in ("number", "document", "page_start", "chunk_type", "rrf_rank",
+                                              "rerank_score", "cited")}
+            for source in (response or {}).get("sources") or []]
+
+
+def rerank_fields(response):
+    """rerank_enabled, rerank_applied and rerank_latency_ms from /ask's "rerank" (all None for an older API)."""
+    info = (response or {}).get("rerank")
+    if not isinstance(info, dict):
+        return {"rerank_enabled": None, "rerank_applied": None, "rerank_latency_ms": None}
+    return {"rerank_enabled": info.get("enabled"), "rerank_applied": info.get("applied"),
+            "rerank_latency_ms": info.get("latency_ms")}
+
+
 EMPTY_JUDGE = {"faithfulness": None, "answer_relevancy": None, "unsupported_claims": [], "judge_reason": None,
                "judge_error": None, "judge_tokens": 0, "judge_latency_seconds": None}
 
@@ -164,7 +183,8 @@ def evaluate(client, items, clock=time.monotonic, out=print, now=datetime.now, j
             result.update(error="{0}: {1}".format(exc.code or exc.kind, exc.message), routed_kb=None,
                           routing_correct=False, hit=missed, context_recall=None if missed is None else 0.0,
                           tokens=0, latency_seconds=clock() - started, routing_fallback=False, no_answer=None,
-                          answer=None, source_documents=[], models=[])
+                          answer=None, source_documents=[], models=[], sources=[])
+            result.update(rerank_fields(None))
         else:
             result.update(
                 routed_kb=response["kb_ids"], routing_correct=routing_correct(item, response),
@@ -172,7 +192,9 @@ def evaluate(client, items, clock=time.monotonic, out=print, now=datetime.now, j
                 tokens=total_tokens(response), latency_seconds=clock() - started,
                 routing_fallback=response["routing_fallback"], no_answer=response["no_answer"],
                 answer=response["answer"], source_documents=[s["document"] for s in response["sources"][:HIT_AT]],
-                models=sorted({c["model"] for c in (response.get("usage") or {}).get("calls", [])}))
+                models=sorted({c["model"] for c in (response.get("usage") or {}).get("calls", [])}),
+                sources=compact_sources(response))
+            result.update(rerank_fields(response))
             if judge and is_on_topic(item):
                 result.update(judge_one(client, item, response, clock=clock))
         result["passed"] = passed(result, judge)
@@ -221,6 +243,8 @@ def format_row(result):
         judged = "  faith {0} rel {1}".format(result["faithfulness"], result["answer_relevancy"])
     else:
         judged = ""
+    if result.get("rerank_applied"):
+        judged = "  rerank {0:.0f} ms".format(result["rerank_latency_ms"] or 0) + judged
     return "{0} {8}  route {1:<4} ({2:<28}) hit@{3} {4:<4} recall {9} {5:>5.1f} s {6:>6} tok{10}{7}".format(
         result["id"], "ok" if result["routing_correct"] else "WRONG", routed, HIT_AT, hit,
         result["latency_seconds"], result["tokens"], "  ERROR " + result["error"] if result["error"] else "",
@@ -260,6 +284,7 @@ def summarize(results, judge=False):
     tags = sorted({tag for r in results for tag in r.get("tags", [])})
     summary["by_tag"] = {tag: _group([r for r in results if tag in r.get("tags", [])]) for tag in tags}
     summary["pass_rates"] = pass_rates(results)
+    summary.update(rerank_summary(results))
     summary["passed"] = sum(1 for r in results if r.get("passed"))
     if judge:
         scored = [r for r in results if r["faithfulness"] is not None]
@@ -270,6 +295,29 @@ def summarize(results, judge=False):
             answer_relevancy=_mean(r["answer_relevancy"] for r in scored),
         )
     return summary
+
+
+def rerank_summary(results):
+    """Re-ranking over a run: on/off/mixed, how many runs it was applied to, and its median and max latency."""
+    enabled = {r.get("rerank_enabled") for r in results if r.get("rerank_enabled") is not None}
+    latencies = [r["rerank_latency_ms"] for r in results if r.get("rerank_applied") and
+                 r.get("rerank_latency_ms") is not None]
+    mode = "unknown" if not enabled else ("mixed" if len(enabled) > 1 else ("on" if True in enabled else "off"))
+    return {"rerank": mode, "rerank_applied": sum(1 for r in results if r.get("rerank_applied")),
+            "rerank_latency_median_ms": statistics.median(latencies) if latencies else None,
+            "rerank_latency_max_ms": max(latencies) if latencies else None}
+
+
+def rerank_label(summary):
+    """'on, applied 14/15, median 412 ms (max 655 ms)', 'off', or 'unknown' (an API without F7)."""
+    mode = summary.get("rerank", "unknown")
+    if mode in ("off", "unknown"):
+        return mode
+    text = "{0}, applied {1}/{2}".format(mode, summary["rerank_applied"], summary["questions"])
+    if summary.get("rerank_latency_median_ms") is not None:
+        text += ", median {0:.0f} ms (max {1:.0f} ms)".format(summary["rerank_latency_median_ms"],
+                                                             summary["rerank_latency_max_ms"])
+    return text
 
 
 def _share(value, numerator=None, denominator=None):
@@ -299,6 +347,7 @@ def summary_table(summary):
     if any(rate["runs"] > 1 for rate in summary["pass_rates"].values()):
         for question_id, rate in summary["pass_rates"].items():
             rows.append(("  {0} pass rate".format(question_id), "{0}/{1}".format(rate["passes"], rate["runs"])))
+    rows.append(("Re-ranking", rerank_label(summary)))
     rows.append(("Tokens (judge)", "{0} ({1})".format(summary["total_tokens"], summary["judge_tokens"])))
     rows.append(("Latency median / max", "{0:.1f} s / {1:.1f} s".format(
         summary["median_latency_seconds"], summary["max_latency_seconds"])))
@@ -329,6 +378,8 @@ def progress_row(summary, run_date, commit, label=None):
     if table and table["on_topic"]:
         notes.append("table questions hit@{0} {1}".format(HIT_AT, _share(table["hit_at_5"], table["hits"],
                                                                          table["on_topic"])))
+    if summary.get("rerank", "unknown") != "unknown":
+        notes.append("re-rank " + rerank_label(summary))
     notes.append("{0} tokens{1}; latency median {2:.1f} s, max {3:.1f} s; asked {4}-{5} local".format(
         summary["total_tokens"],
         " ({0} judge)".format(summary["judge_tokens"]) if summary.get("judged") else "",
@@ -374,6 +425,31 @@ def save_run(results, summary, commit, runs_dir=demo_common.EVAL_RUNS_DIR, label
     return path
 
 
+def warm_up(client, query, out=print):
+    """One POST /search (no LLM) so the embedder and cross-encoder are loaded before the timed questions.
+
+    Prints what re-ranking did; a failure is printed, never raised (the questions show the real error).
+    """
+    try:
+        body = client.search(query)
+    except ApiClientError as exc:
+        out("Warm-up /search failed ({0}); latencies of the first question include model loading.".format(
+            exc.message))
+        return None
+    info = body.get("rerank") if isinstance(body, dict) else None
+    if not isinstance(info, dict):
+        out("Warm-up /search done (this API reports no re-ranking).")
+    elif info.get("applied"):
+        out("Warm-up /search done: re-ranking on, first call {0:.0f} ms (includes loading the cross-encoder)."
+            .format(info.get("latency_ms") or 0))
+    elif info.get("error"):
+        out("Warm-up /search: re-ranking FAILED ({0}); /ask will use the RRF order.".format(
+            info["error"].get("details")))
+    else:
+        out("Warm-up /search done: re-ranking {0}.".format("on" if info.get("enabled") else "off"))
+    return info
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--yes", action="store_true", help="don't ask before making the LLM calls")
@@ -417,6 +493,7 @@ def main(argv=None):
         print("Cancelled; no LLM calls were made.")
         return 1
 
+    warm_up(client, items[0]["question"])
     results = evaluate(client, items, judge=args.judge, pause_seconds=args.pause)
     summary = summarize(results, judge=args.judge)
     commit = git_commit_label()
