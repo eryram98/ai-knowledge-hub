@@ -7,3 +7,44 @@ gatherUsageStats = false
 # Matches the API's default per-file limit (INGESTION_MAX_FILE_SIZE_MB=25), so the
 # uploader's "per file" hint is true. Change both together.
 maxUploadSize = 25
+
+# "Circuit and ink": warm paper for reading, a deep-teal accent, a dark ink sidebar.
+# One locked light look, so the demo looks the same on every screen. Fonts come from
+# Google Fonts in the browser; without a network the browser falls back to its sans-serif.
+[theme]
+base = "light"
+primaryColor = "#0E7C6B"
+backgroundColor = "#FBF8F2"
+secondaryBackgroundColor = "#F1ECE2"
+textColor = "#1C2430"
+borderColor = "#E2DACB"
+linkColor = "#0E7C6B"
+codeBackgroundColor = "#F1ECE2"
+redColor = "#C2413B"
+orangeColor = "#D9822B"
+yellowColor = "#D6A21E"
+greenColor = "#2E8B57"
+blueColor = "#2F6FB0"
+violetColor = "#7A4FD0"
+grayColor = "#6B7280"
+font = "'DM Sans':https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&display=swap"
+headingFont = "'Space Grotesk':https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&display=swap"
+codeFont = "'JetBrains Mono':https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&display=swap"
+headingFontWeights = [700, 700, 600, 600, 600, 600]
+metricValueFontWeight = 700
+baseRadius = "0.75rem"
+buttonRadius = "full"
+showWidgetBorder = true
+dataframeHeaderBackgroundColor = "#E3EFEA"
+dataframeHeaderTextColor = "#0B4F45"
+dataframeBorderColor = "#E2DACB"
+chartCategoricalColors = ["#0E7C6B", "#D9822B", "#2F6FB0", "#7A4FD0", "#C2413B", "#2E8B57", "#6B7280"]
+
+[theme.sidebar]
+backgroundColor = "#10232B"
+secondaryBackgroundColor = "#18323D"
+codeBackgroundColor = "#18323D"
+textColor = "#EAF2EF"
+borderColor = "#24434F"
+primaryColor = "#3FC1A5"
+linkColor = "#7FE0C8"

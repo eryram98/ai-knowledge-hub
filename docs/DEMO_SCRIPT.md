@@ -66,6 +66,8 @@ say so. Measured: `/ask` usually takes 2-4 s, but has taken 18-110 s at bad time
 
 - Ask page: **For a customer demo, which wireless chip does the Pico W use, and must confidential data be
   encrypted when sent over a hotel wireless network?**
+  It's the first "Try one" example ("Pico W chip + hotel Wi-Fi rule"), so one click fills it in; the table and
+  off-topic questions in steps 5 and 6 are examples too.
 - Expected (3 of 3 runs on 2026-12-01, about 3.3 s each): **Routed to IT policies, hardware datasheets**. "Why:"
   is a line like "Requires the wireless chip specification from the hardware datasheet and data encryption rules
   from IT policies." Answer: "The Pico W uses an Infineon CYW43439 wireless chip [2][3]. Yes, confidential data

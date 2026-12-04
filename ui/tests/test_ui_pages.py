@@ -179,7 +179,7 @@ class DocumentsPageTest(PageTestCase):
         self.assertEqual(upload_calls[0][1], "it_policies")
         self.assertEqual([name for name, _content, _mime in upload_calls[0][2]], ["a.txt", "b.txt"])
         results = at.session_state["docs_upload_result"]["rows"]
-        self.assertEqual([row["Result"] for row in results], ["✅ Accepted", "❌ Rejected"])
+        self.assertEqual([row["Result"] for row in results], ["Accepted", "Rejected"])
         self.assertEqual(results[1]["Reason"], ui_messages.ERROR_TEXT["unreadable_file"])
         self.assertIn("Last upload to IT policies", all_text(at))
         self.assertTrue(at.session_state["docs_polling"])
@@ -207,7 +207,7 @@ class DocumentsPageTest(PageTestCase):
         client = FakeClient(documents=[document("a.pdf", "success"), document("b.pdf", "success")])
         at = self.run_page(DOCUMENTS_PATH, client)
         self.assertTrue(self.delete_button(at).disabled)
-        self.assertEqual(at.selectbox[1].options[0], "a.pdf (✅ Ready, uploaded 2026-10-22 10:00:00 UTC)")
+        self.assertEqual(at.selectbox[1].options[0], "a.pdf (Ready, uploaded 2026-10-22 10:00:00 UTC)")
         at.selectbox[1].select("doc-b.pdf")
         at.run()
         at.checkbox[0].check()
@@ -270,6 +270,18 @@ class AskPageTest(PageTestCase):
     def test_empty_state_names_the_kbs(self):
         at = self.run_page(ASK_PATH, FakeClient())
         self.assertIn("IT policies and Hardware datasheets", all_text(at))
+
+    def test_example_fills_the_question_box_and_can_be_picked_again(self):
+        client = FakeClient(ask_response=ask_result())
+        at = self.run_page(ASK_PATH, client)
+        at.button_group(key="ask_example").set_value("Banana bread?").run()
+        self.assertFalse(at.exception)
+        self.assertEqual("What is a good recipe for banana bread?", at.text_area[0].value)
+        self.assertIsNone(at.button_group(key="ask_example").value)
+        self.assertNotIn("ask", [call[0] for call in client.calls])
+        at.button[0].click()
+        at.run()
+        self.assertIn(("ask", "What is a good recipe for banana bread?"), client.calls)
 
     def test_answer_with_routing_sources_latency_and_usage(self):
         client = FakeClient(ask_response=ask_result())

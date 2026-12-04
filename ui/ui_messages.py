@@ -36,10 +36,10 @@ REASON_TEXT = {
 }
 
 STATUS_LABELS = {
-    "queued": "⏳ Queued",
-    "processing": "⚙️ Processing",
-    "success": "✅ Ready",
-    "failed": "❌ Failed",
+    "queued": "Queued",
+    "processing": "Processing",
+    "success": "Ready",
+    "failed": "Failed",
 }
 
 
