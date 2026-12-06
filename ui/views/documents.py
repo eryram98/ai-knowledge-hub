@@ -52,7 +52,7 @@ def upload_rows(response):
         error = entry.get("error") or {}
         rows.append({
             "File": (entry.get("metadata") or {}).get("original_filename") or "",
-            "Result": "✅ Accepted" if entry["status"] == "accepted" else "❌ Rejected",
+            "Result": "Accepted" if entry["status"] == "accepted" else "Rejected",
             "Reason": ui_messages.describe_error(error.get("code"), error.get("message")) if error else "",
         })
     return rows
@@ -194,6 +194,7 @@ def delete_section(client, kb):
 
 client = ui_api_client.get_client()
 st.title("Documents")
+st.caption("Feed the hub. Every file is read, chunked and indexed right here on this laptop: no LLM, no cost.")
 
 try:
     kbs = client.list_kbs()

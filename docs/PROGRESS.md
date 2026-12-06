@@ -6,13 +6,13 @@ it unless you need that detail, and then Grep it.
 
 ## Now
 
-- **Branch:** `ethan/demo-final`, local-only, from `main` (`c7c4ef2`, F12/F13 merged as PR #16).
-- **Current feature:** none. Phase 5 done (2026-12-01): use-case framing (README, DEMO_SCRIPT), Dec 8 demo script, `docs/ARCHITECTURE.md` (MCP design, future work), free `/search` warm-up + offline check in `start_demo`, FINAL eval, README quick start. 55 LLM calls made: FINAL 43 and the two-KB question 3 x 2 (approved), the disable-KB step 2, two launcher warm-up questions 2 x 2.
-- **Next (final demo 2026-12-08):** Ethan pushes `ethan/demo-final` and opens the PR; Dec 7: rehearse twice on the presenting laptop (`docs/DEMO_SCRIPT.md`), record the backup video while Gemini is fast, copy "Numbers for the deck" into the slides. No new features.
+- **Branch:** `ethan/ui-polish`, local-only, from `main` (`8860573`, Phase 5 merged as PR #17).
+- **Current feature:** none. UI polish done (2026-12-03): "Circuit and ink" theme in `.streamlit/config.toml` (warm paper, deep-teal accent, dark ink sidebar, DM Sans / Space Grotesk / JetBrains Mono), a Knowledge Hub logo, one-line page taglines, clickable example questions on Ask, emojis removed (status labels and upload results now plain words). No LLM calls, no backend change.
+- **Next (final demo 2026-12-08):** Ethan pushes `ethan/ui-polish` and opens the PR; swap in MSE Technology's colours once Erynn has them (question 10); Dec 7: rehearse twice (`docs/DEMO_SCRIPT.md`), record the backup video, copy "Numbers for the deck" into the slides.
 - **Waiting on people:** PMs or sponsor to certify `q01`-`q15` (all `certified: false`); someone to confirm the blank MANIFEST URLs (7 of 9 blank, so most sources show no link). **Ethan by hand:** your `.env` line 11 points at the deleted `docs/decisions.md`.
 - **Live risks:** Gemini latency varies (2-4 s on 2026-12-01 evening, 18-110 s at bad times; warm up first); free-tier quota (each `/ask` is 2 calls; back-to-back eval runs hit the rate limit, use `--pause 8`); the first query after a start loads the models (2-12 s; `start_demo.bat` now warms both up for free). A KB left disabled after a rehearsal stays disabled (the warm-up flags it). Final demo 2026-12-08. Old countdown: archive.
 
-## Features
+## Features (earlier work, tasks 1-3, extraction, chunking, kb_id: see the archive)
 
 | # | Feature | Status | Branch | Commit |
 |---|---|---|---|---|
@@ -33,9 +33,8 @@ it unless you need that detail, and then Grep it.
 | F12 | Token and cost visibility, KB enable/disable, Operations page (Claude built) | Done | `ethan/f12-ops` | `f35a4be` (PR #16) |
 | F13 | Provenance and one freshness indicator (Claude built) | Done | `ethan/f12-ops` | `f35a4be` (PR #16) |
 | - | Phase 5 demo hardening: use case, DEMO_SCRIPT, ARCHITECTURE.md (MCP design), warm-up, FINAL eval, README | Done (by hand: rehearsal, video, fresh-clone test of the README) | `ethan/demo-final` | `b9d9a81` + this commit |
+| - | UI polish: theme, logo, taglines, example questions, no emojis (2026-12-03) | Done (MSE colours pending) | `ethan/ui-polish` | this commit |
 | F10 | Duplicate handling beyond the current policy | Out of scope (future work) | | |
-
-Earlier work (tasks 1-3 by Erynn, extraction, chunking, kb_id) and the old task-list mapping: see the archive.
 
 ## Decisions (current, one line each; reasoning and superseded rows in the archive)
 
@@ -47,6 +46,7 @@ Earlier work (tasks 1-3 by Erynn, extraction, chunking, kb_id) and the old task-
 - **F11 (Ethan, 2026-12-01):** Judge Agent = one Gemini call per answer scoring Faithfulness and Answer Relevancy 1-5 with a one-line reason, JSON; hit@5 and context recall computed without an LLM. Rejected: RAGAS (heavy, many LLM calls per question).
 - **F12 (Ethan, 2026-12-01):** one SQLite query log row per `/ask` (kb_ids, tokens in/out per call, latency, estimated cost from per-model prices in config); ingestion token cost shown as 0 (local embeddings).
 - **F13 (Ethan, 2026-12-01):** provenance = document, page, KB, source URL from MANIFEST, ingested-at; freshness = age since ingestion, stale past a configurable number of days.
+- **UI look (Ethan + Claude, 2026-12-03):** theme only through `.streamlit/config.toml` (no custom CSS), one locked light look for the projector; no emojis or decorative icons (Ethan: "too artificial"), only the sidebar page icons; MSE Technology colours wanted, but no logo (no sponsor asset in the repo) and no guessing: the web search found several companies named MSE, so Erynn confirms. Fonts load from Google Fonts in the browser and fall back to sans-serif offline.
 - **Phase 5 (Claude, 2026-12-01):** the two-KB demo question is "For a customer demo, which wireless chip does the Pico W use, and must confidential data be encrypted when sent over a hotel wireless network?", not Ethan's "Can I connect a Pico W to the company network for a customer demo?": the policies have no rule on connecting devices, and `/search` put no policy chunk above #10 for it (`/search` can't check routing, so the new one was asked 3 times: both KBs 3/3). Warm-up = `scripts/warm_up.py` (one free `/search` per enabled KB, a pass = vector hits + re-rank applied; offline proven because `start_demo` starts the API with `HF_HUB_OFFLINE=1`), then the existing Gemini warm-up question is kept (key, quota and latency check, 2 calls, lands in the query log). MCP = thin HTTP adapter over the REST API, not an in-process refactor (single SQLite writer, models loaded once).
 - **F12/F13 build (Claude, 2026-12-01):** prices in `config/model_prices.json` (Google's paid-tier page, checked 2026-12-01; free tier is $0, so costs are paid-tier estimates); one `query_log` row per `/ask` incl. off-topic, all-disabled and LLM-error outcomes; the judge joins its `/ask` row via `query_id` (else its own row); a two-KB question counts in both KBs' rows; "today" = local midnight; a disabled KB still takes uploads; few-shots naming a disabled KB drop out (existing rule, prompt text unchanged); a fallback may exceed 2 KBs; `ingested_at` = time of `success`, stale = age > `FRESHNESS_STALE_DAYS` (180); MANIFEST matched by KB + file name; latest eval = newest full run file, else PROGRESS; additive tables, no reseed.
 - **F7 build (Claude, 2026-12-01):** cross-encoder sees the chunk text only (no document name); model loads once on first use like the embedder (warm-up is Phase 5); `/search` keeps `merged` = RRF (all candidates) and adds `reranked` + a per-request `rerank` override; RRF keeps max(top_n, `RERANK_CANDIDATES`); a model failure is logged and falls back to RRF order (`rerank.error`, canonical body); raw logit scores shown; hit@5 and the pass rule left unchanged after seeing the results (hit@10 reported as a diagnostic only).
@@ -80,7 +80,6 @@ Earlier work (tasks 1-3 by Erynn, extraction, chunking, kb_id) and the old task-
 - UI: `ui/ui_messages.py` copies the error codes, so a new code needs a line there (otherwise the API's message shows). `.streamlit/config.toml` is read only when Streamlit starts from the repo root, and its 25 MB must match `INGESTION_MAX_FILE_SIZE_MB`.
 - Re-ranking lowers hit@5 to 12/14: the cross-encoder ranks `policy-utdbp3096.pdf` prose above q04's table chunk (#9) and q07's Pico W chunks (#9, #10). Both are among the 10 the model sees and both are answered, but hit@5 and the pass rule count them as misses. Re-ranking adds about 0.7 s (it_policies) to 1.0-1.8 s (hw_datasheets, longer chunks) per query on CPU.
 - The judge is not consistent: it scored q04's identical decline relevancy 5 once and 1 twice (2026-12-01). The judge prompt is still unapproved. Old DB copies in `backend/instance_backup/` predate the F8 columns and won't open with the new code.
-- Latency by time of day: `/ask` 29-79 s at about 11:30 and 1.4-2.0 s at 14:36 on 2026-10-22 (the 8-question run, row in the archive); on 2026-12-01 at 17:14 the first `/ask` took 110 s, then median 2.3 s with some 18-26 s. Cause unconfirmed.
 - `/ask` snippets can start mid-word (overlapping chunks); cosmetic.
 - Expected test noise: pypdf "invalid pdf header"/"EOF marker" lines and Streamlit "missing ScriptRunContext" warnings.
 
@@ -98,6 +97,7 @@ For Ethan:
 7. Still open: PR review and CI with Erynn, `httpx` vs `httpx2`, retiring the unused stage contracts.
 8. Who certifies `q01`-`q15`, and by when? *Rec:* Benson and Nityanand check each against the page listed in the archive's 2026-12-01 entry by Dec 4, before the BASELINE row is quoted as certified. q11's sources disagree (Pico W datasheet: available until at least January 2028; product guide: production lifetime January 2036); *Rec:* the certifier picks, and the expected answer names both.
 9. F7 trade-off: re-ranking answers q04 (3/3) but lowers hit@5 to 12/14. *Rec:* keep `RERANK_ENABLED=true` (sponsor minimum, fixes the demo's table question), keep hit@5 as defined, and quote hit@10 beside it in the slides; don't tune the metric after seeing results.
+10. For Erynn (sponsor contact): MSE Technology's brand colours (hex) or the exact website; the search found several companies named MSE (one in Butte, Montana). *Rec:* ask the sponsor this week; the swap is the colour lines in `.streamlit/config.toml`.
 
 ## Evaluation numbers
 
@@ -137,6 +137,7 @@ code is never on this list; coach pieces Claude wrote while coach mode was pause
 
 | Date | Files | Tool | Reviewed by | Notes |
 |---|---|---|---|---|
+| 2026-12-03 | `.streamlit/config.toml` theme; `ui/assets/logo.svg`, `logo_icon.svg` (new); `ui/app.py` (logo, sidebar tagline); taglines and example questions (`use_example`) in `ui/views/ask.py`, captions in `documents.py`, `operations.py`; plain status labels in `ui_messages.py`; `test_example_fills_the_question_box_and_can_be_picked_again` and two label assertions in `test_ui_pages.py` | Claude Code | Ethan (to review) | UI polish |
 | 2026-12-01 | `scripts/warm_up.py`, `scripts/tests/test_warm_up.py` (new); warm-up step in `scripts/start_demo.ps1`; `README.md`, `docs/ARCHITECTURE.md` (new); `docs/DEMO_SCRIPT.md` (rewritten for Dec 8); this file's numbers list and trim | Claude Code | Ethan (to review) | Phase 5 |
 | 2026-12-01 | `backend/app/operations/` (all 7 modules, new); `config/model_prices.json`; `api_app.py` (`/ask` logging, disabled KBs, provenance, `query_id`; `PATCH /kbs/{kb_id}`, `GET /usage`; `/search` `skipped_kb_ids`; `_checked_routing` 3+ KB fix; judge logging); `route()` docstring; `count_success_by_kb` in the artifact repository; `ui/views/operations.py` (new), Documents age/source/searchable columns, Ask provenance and badges, `app.py`; `ApiClient.set_kb_enabled`/`usage`/`query_id`; `run_eval.py` (`query_id`, per-question `calls`); `test_operations_units.py`, `test_api_operations.py` (new) + UI and script test additions; `.env.example`; SPEC operations section | Claude Code | Ethan (to review) | F12, F13 |
 | 2026-12-01 | `retrieval/retrieval_reranker.py` (new); `RERANK_*` in `retrieval_config.py`; re-ranking in `/ask` and `/search` (`api_app.py`); `rrf_rank`/`rerank_score` in `agent_answer.sources_for`; Ask-page rank labels and note; `ApiClient.search`; `run_eval.py` (re-rank fields, `warm_up`); `retrieval_fakes.py`, `test_api_rerank.py`, `test_retrieval_reranker.py`, `test_retrieval_reranker_model.py` + test additions; `.env.example`; TABLE_CHALLENGE "Re-ranking (F7)" | Claude Code | Ethan (to review) | F7 |

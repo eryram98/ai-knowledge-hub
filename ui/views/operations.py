@@ -142,6 +142,7 @@ def price_rows(prices):
 
 client = ui_api_client.get_client()
 st.title("Operations")
+st.caption("The control room: how good the answers are, what they cost, and a switch for each knowledge base.")
 
 try:
     kbs = client.list_kbs()

@@ -21,7 +21,18 @@ from ui_api_client import ApiClientError
 
 OUTCOME_KEY = "ask_outcome"
 JUDGE_BUTTON_KEY = "ask_judge"
+QUESTION_KEY = "ask_question"
+EXAMPLE_KEY = "ask_example"
 MAX_QUESTION_CHARS = 2000
+# Clicking one fills the question box (docs/DEMO_SCRIPT.md uses the first, second and fourth).
+EXAMPLE_QUESTIONS = {
+    "Pico W chip + hotel Wi-Fi rule": "For a customer demo, which wireless chip does the Pico W use, and must "
+                                      "confidential data be encrypted when sent over a hotel wireless network?",
+    "Who approves data in a criminal case": "Who has to approve a request for a user's data in a criminal "
+                                            "investigation at UT Dallas?",
+    "Pico 2 flash size": "How much on-board QSPI flash does the Raspberry Pi Pico 2 have?",
+    "Banana bread?": "What is a good recipe for banana bread?",
+}
 
 
 def escape_markdown(text):
@@ -109,19 +120,19 @@ def source_link(source):
     url = source.get("source_url")
     if not url:
         return None
-    return ":material/open_in_new: [Source document]({0})".format(url.replace(")", "%29").replace(" ", "%20"))
+    return "[Source document]({0})".format(url.replace(")", "%29").replace(" ", "%20"))
 
 
 def badges(result):
     found = []
     if result["off_topic"]:
-        found.append(":orange-badge[:material/block: Off-topic]")
+        found.append(":orange-badge[Off-topic]")
     if result["routing_fallback"]:
-        found.append(":red-badge[:material/warning: Routing fell back to all KBs]")
+        found.append(":red-badge[Routing fell back to all KBs]")
     if result.get("all_kbs_disabled"):
-        found.append(":red-badge[:material/block: Every knowledge base is disabled]")
+        found.append(":red-badge[Every knowledge base is disabled]")
     elif result["no_answer"] and not result["off_topic"]:
-        found.append(":gray-badge[:material/help: No answer in the knowledge base]")
+        found.append(":gray-badge[No answer in the knowledge base]")
     return found
 
 
@@ -154,7 +165,7 @@ def judge_section(outcome, client):
     result = outcome["result"]
     if result["off_topic"]:
         return
-    if st.button("Judge this answer", key=JUDGE_BUTTON_KEY, icon=":material/gavel:"):
+    if st.button("Judge this answer", key=JUDGE_BUTTON_KEY):
         with st.spinner("The Judge Agent is scoring the answer..."):
             try:
                 outcome["judge"] = client.evaluate_answer(outcome["question"], result["answer"], result["sources"],
@@ -165,26 +176,35 @@ def judge_section(outcome, client):
         show_judge(outcome["judge"])
 
 
+def use_example():
+    """Put the chosen example in the question box, then clear the choice so it can be picked again."""
+    choice = st.session_state.get(EXAMPLE_KEY)
+    if choice in EXAMPLE_QUESTIONS:
+        st.session_state[QUESTION_KEY] = EXAMPLE_QUESTIONS[choice]
+    st.session_state[EXAMPLE_KEY] = None
+
+
 def show_result(result, latency_seconds, kb_names, outcome=None, client=None):
     routed = ", ".join(kb_names.get(kb_id, kb_id) for kb_id in result["kb_ids"]) or "no knowledge base"
-    st.markdown(" ".join([":blue-badge[:material/route: Routed to {0}]".format(routed)] + badges(result)))
+    st.markdown(" ".join([":blue-badge[Routed to {0}]".format(routed)] + badges(result)))
     st.caption("Why: " + escape_markdown(result["route_reason"]))
     disabled = result.get("disabled_kb_ids") or []
     if disabled:
         st.caption("Not searched, disabled on the Operations page: "
                    + ", ".join(kb_names.get(kb_id, kb_id) for kb_id in disabled))
 
-    st.subheader("Answer")
-    st.markdown(escape_markdown(result["answer"]))
-    if outcome is not None:
-        judge_section(outcome, client)
+    with st.container(border=True):
+        st.subheader("Answer")
+        st.markdown(escape_markdown(result["answer"]))
+        if outcome is not None:
+            judge_section(outcome, client)
 
     usage = result["usage"]
     columns = st.columns(4)
-    columns[0].metric("Latency", "{0:.1f} s".format(latency_seconds))
-    columns[1].metric("Input tokens", "{0:,}".format(usage["input_tokens"]))
-    columns[2].metric("Output tokens", "{0:,}".format(usage["output_tokens"]))
-    columns[3].metric("LLM calls", len(usage["calls"]))
+    columns[0].metric("Latency", "{0:.1f} s".format(latency_seconds), border=True)
+    columns[1].metric("Input tokens", "{0:,}".format(usage["input_tokens"]), border=True)
+    columns[2].metric("Output tokens", "{0:,}".format(usage["output_tokens"]), border=True)
+    columns[3].metric("LLM calls", len(usage["calls"]), border=True)
 
     sources = result["sources"]
     if sources:
@@ -210,6 +230,7 @@ def show_result(result, latency_seconds, kb_names, outcome=None, client=None):
 
 client = ui_api_client.get_client()
 st.title("Ask")
+st.caption("Ask in plain words. The router decides where to look, and every claim comes with its receipt.")
 
 try:
     kbs = client.list_kbs()
@@ -218,8 +239,10 @@ except ApiClientError:
     kbs = []
 kb_names = {kb["kb_id"]: kb["name"] for kb in kbs}
 
+st.pills("Try one", options=list(EXAMPLE_QUESTIONS), key=EXAMPLE_KEY, on_change=use_example,
+         help="Fills the question box with an example; edit it or press Ask.")
 with st.form("ask_form"):
-    question = st.text_area("Question", max_chars=MAX_QUESTION_CHARS,
+    question = st.text_area("Question", max_chars=MAX_QUESTION_CHARS, key=QUESTION_KEY,
                             placeholder="For example: What are the board dimensions of the Pico?")
     submitted = st.form_submit_button("Ask", type="primary")
 if submitted:
@@ -227,7 +250,7 @@ if submitted:
         st.warning("Type a question first.")
     else:
         started = time.perf_counter()
-        with st.spinner("Routing the question and writing the answer..."):
+        with st.spinner("Routing, searching both indexes, re-ranking, then writing a grounded answer..."):
             try:
                 outcome = {"result": client.ask(question.strip())}
             except ApiClientError as exc:

@@ -10,6 +10,19 @@ entries go at the top of the "Session log (archived)" section below this line.
 
 New entries go here, newest first. The snapshot below keeps its own older session log.
 
+### 2026-12-03: UI polish (branch `ethan/ui-polish`, from `main` `8860573`)
+
+- Theme "Circuit and ink" in `.streamlit/config.toml` (no CSS), logo SVGs, page taglines, example-question pills on Ask
+  (fill the question box, never ask by themselves). Ethan asked mid-way to drop the emojis: removed the icons added this
+  session and the pre-existing emoji status labels (Queued, Processing, Ready, Failed; Accepted, Rejected).
+- Ethan asked for MSE Technology branding, colours only, no logo. Not applied: a web search found several companies
+  named MSE (MSE Technology Applications in Butte, Montana among them) and nobody could confirm which; Erynn asks.
+- Screenshots through headless Chrome's DevTools protocol (scratch script, not committed) of Documents, Ask and
+  Operations against the seeded dev DB: theme, logo and dark sidebar render; no Gemini calls.
+- Checks: UI 73 OK (1 new test, 2 label assertions changed from emoji to plain labels, same strength), Ruff clean;
+  backend and scripts untouched since the 2026-12-01 green runs (533 OK, 6 skipped; 60 OK).
+- Moved from known issues (a measurement): - Latency by time of day: `/ask` 29-79 s at about 11:30 and 1.4-2.0 s at 14:36 on 2026-10-22 (the 8-question run, row in the archive); on 2026-12-01 at 17:14 the first `/ask` took 110 s, then median 2.3 s with some 18-26 s. Cause unconfirmed.
+
 ### 2026-12-01: Phase 5 demo hardening (branch `ethan/demo-final`, from `main` `c7c4ef2`)
 
 - Session start: `main` clean and up to date; checks green (backend 533 OK, 6 skipped; UI 72 OK; scripts 52 OK; Ruff clean).
