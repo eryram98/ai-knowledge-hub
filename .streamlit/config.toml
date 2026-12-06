@@ -48,3 +48,7 @@ textColor = "#EAF2EF"
 borderColor = "#24434F"
 primaryColor = "#3FC1A5"
 linkColor = "#7FE0C8"
+
+
+[client]
+toolbarMode = "minimal"
