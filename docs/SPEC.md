@@ -146,8 +146,12 @@ file name, null when blank or not listed; re-read when the file changes), `inges
 `success`), `age_days` and `stale` (age past `FRESHNESS_STALE_DAYS`, default 180). Freshness is age since ingestion,
 not the document's publication date, and reseeding resets it.
 
-**UI (F5).** The Streamlit command above opens `http://localhost:8501` with three pages,
-Documents, Ask and Operations (F12). It reads `API_BASE_URL` from `.env` (default `http://127.0.0.1:8000`) and
+**UI (F5).** The Streamlit command above opens `http://localhost:8501` in one of two views, picked by a sidebar
+"View as" switch (Customer by default, kept in `st.session_state`). **Customer:** Library (enabled KBs and their
+ready documents, read-only; a disabled KB is hidden) and Ask (the answer, one routing line, the cited sources).
+**Admin:** Ask (the same, plus a collapsed "Technical details" section), Documents and Operations (F12). The switch
+is a view, not security: there is no login and the API behind both views is the same (`docs/ARCHITECTURE.md`). It
+reads `API_BASE_URL` from `.env` (default `http://127.0.0.1:8000`) and
 talks to the API over HTTP only; nothing under `ui/` imports a backend module (a test checks
 this). Usage statistics are off in `.streamlit/config.toml`, which Streamlit reads when started
 from the repo root. The status table refreshes every 2 s while a document of the selected KB is
@@ -355,8 +359,11 @@ Each feature is sized for one session and ends with every check passing and a co
     accepted/rejected results, a status table that refreshes itself through
     `st.fragment(run_every=...)` while anything is queued or processing, and failure
     reasons.
-  - The Ask page shows the question, answer, sources and routed KB, plus loading,
-    empty, no-answer, rate-limit and error states.
+  - The Ask page keeps the question in its box and shows the answer, the routed KBs with the router's reason on
+    one line, and the cited sources (document, page, link), plus loading, empty, no-answer, rate-limit and
+    error states. The Admin view adds every source the model saw, latency and tokens under "Technical details".
+  - A sidebar "View as" switch shows the Customer view (Library, Ask) or the Admin view (Ask, Documents,
+    Operations); the Library lists enabled KBs and their ready documents only.
   - The UI talks to the API over HTTP only and imports no backend modules.
   - A Streamlit smoke test (the app imports and starts headless) is added to the
     checks.
@@ -428,8 +435,8 @@ certified question set (section 5) written, MANIFEST URLs checked.
     (`cross-encoder/ms-marco-MiniLM-L-6-v2`, CPU, loaded once like the embedder, offline-safe).
   - `/ask` and `/search` take the RRF top `RERANK_CANDIDATES` (20), re-rank, and keep the top
     10. `RERANK_ENABLED` (default true) switches it off for before/after runs. `/search`
-    returns both orders with scores; the Ask page shows each source's RRF rank and re-ranked
-    position.
+    returns both orders with scores; the Ask page's "Technical details" (Admin view) shows each source's
+    RRF rank and re-ranked position.
   - The eval is run with and without re-ranking (`table_aware` chunks both times): hit@5,
     context recall and the latency added per query are logged.
   - Tests use a fake re-ranker; one opt-in real-model test follows the `RUN_MODEL_TESTS`
@@ -452,7 +459,8 @@ certified question set (section 5) written, MANIFEST URLs checked.
 - *Done when:*
   - Sources carry the document, page, KB, source URL (from MANIFEST.md), `ingested_at` and age.
   - A document is flagged stale past `FRESHNESS_STALE_DAYS` (default 180). The Documents page
-    shows each document's age; Ask sources show "ingested N days ago".
+    shows each document's age ("Last updated", stale flagged); the Library shows "Updated N days ago"; the
+    Ask page's "Technical details" (Admin view) shows each source's ingestion age.
 
 **Phase 5: Demo hardening.**
 - *Done when:*

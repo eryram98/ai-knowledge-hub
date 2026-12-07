@@ -22,6 +22,8 @@ backend error in 1 of 8 runs (no backend change, traceback not captured). Screen
 a replay API (reads from the running API, `/ask` and the judge answered from recorded data, no Gemini calls).
 Palette validator: theme teal `#0E7C6B` fails the chroma floor and orange `#D9822B` is 2.76:1 on `#FBF8F2`;
 `#008C74` / `#C46A16` pass every check (CVD ΔE 10.4, normal 22.1).
+Then, on Ethan's OK, SPEC.md's UI paragraph and the F5, F7 and F13 "Done when" lines were updated to the two
+views (open question 11, resolved).
 
 ### 2026-12-03: UI polish (branch `ethan/ui-polish`, from `main` `8860573`)
 

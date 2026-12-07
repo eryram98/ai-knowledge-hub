@@ -99,7 +99,6 @@ For Ethan:
 8. Who certifies `q01`-`q15`, and by when? *Rec:* Benson and Nityanand check each against the page listed in the archive's 2026-12-01 entry by Dec 4, before the BASELINE row is quoted as certified. q11's sources disagree (Pico W datasheet: available until at least January 2028; product guide: production lifetime January 2036); *Rec:* the certifier picks, and the expected answer names both.
 9. F7 trade-off: re-ranking answers q04 (3/3) but lowers hit@5 to 12/14. *Rec:* keep `RERANK_ENABLED=true` (sponsor minimum, fixes the demo's table question), keep hit@5 as defined, and quote hit@10 beside it in the slides; don't tune the metric after seeing results.
 10. For Erynn (sponsor contact): MSE Technology's brand colours (hex) or the exact website; the search found several companies named MSE (one in Butte, Montana). *Rec:* ask the sponsor this week; the swap is the colour lines in `.streamlit/config.toml`.
-11. SPEC.md still describes one Ask page for everyone: F5 "shows the question" (now in the box, not repeated), F7 ranks and F13 "ingested N days ago" (now Admin Technical details only; the Library shows "Updated N days ago"), "three pages" (UI paragraph). *Rec:* update SPEC's UI paragraph and those three lines to the two views; Claude can do it on your OK.
 
 ## Evaluation numbers
 
