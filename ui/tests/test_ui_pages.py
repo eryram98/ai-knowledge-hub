@@ -100,6 +100,62 @@ class AppEntryTest(PageTestCase):
         self.assertIn("Library", self.titles(at))
 
 
+
+class LibraryPageTest(PageTestCase):
+    def library(self):
+        return {
+            "it_policies": [
+                document("policy.pdf", "success", provenance={"age_days": 3, "stale": False,
+                                                              "source_url": "https://policies.example/policy.pdf"}),
+                document("scan.pdf", "failed", "empty_content", "Extracted text is empty"),
+                document("new.pdf", "queued"),
+            ],
+            "hw_datasheets": [
+                document("pico.pdf", "success", kb_id="hw_datasheets", provenance={"age_days": 214, "stale": True}),
+                document("pico-w.pdf", "success", kb_id="hw_datasheets", provenance={"age_days": 0, "stale": False}),
+            ],
+        }
+
+    def test_each_enabled_kb_lists_its_ready_documents_in_plain_words(self):
+        at = self.run_page(LIBRARY_PATH, FakeClient(documents=self.library()))
+        self.assertEqual([subheader.value for subheader in at.subheader], ["IT policies", "Hardware datasheets"])
+        text = all_text(at)
+        self.assertIn("University IT policies and procedures.", text)
+        self.assertIn("Public hardware datasheets.", text)
+        lists = [m.value for m in at.markdown if m.value.startswith("- ")]
+        self.assertEqual(lists, [
+            # only the ready file: not the failed or the queued one
+            "- **policy.pdf** · :gray[Updated 3 days ago] · [Source](https://policies.example/policy.pdf)",
+            # newest first, no stale flag, no link without a URL
+            "- **pico-w.pdf** · :gray[Updated today]\n- **pico.pdf** · :gray[Updated 214 days ago]",
+        ])
+        for technical in ("Ready", "Failed", "Queued", "empty_content", "stale", "Chunk", "UTC"):
+            self.assertNotIn(technical, text)
+        self.assertEqual([], list(at.dataframe))
+        self.assertEqual([], list(at.button))
+        self.assertEqual([], list(at.get("file_uploader")))
+
+    def test_disabled_kb_is_hidden(self):
+        kbs = [dict(KBS[0]), dict(KBS[1], enabled=False)]
+        client = FakeClient(kbs=kbs, documents=self.library())
+        at = self.run_page(LIBRARY_PATH, client)
+        self.assertEqual([subheader.value for subheader in at.subheader], ["IT policies"])
+        self.assertNotIn(("list_documents", "hw_datasheets"), client.calls)
+        self.assertNotIn("pico.pdf", all_text(at))
+
+    def test_empty_states(self):
+        at = self.run_page(LIBRARY_PATH, FakeClient(documents={"it_policies": [document("new.pdf", "queued")]}))
+        self.assertEqual(all_text(at).count("No documents yet."), 2)
+        kbs = [dict(kb, enabled=False) for kb in KBS]
+        at = self.run_page(LIBRARY_PATH, FakeClient(kbs=kbs))
+        self.assertIn("No knowledge bases are available right now.", all_text(at))
+
+    def test_api_down_shows_the_error(self):
+        error = ApiClientError(KIND_CONNECTION, "Can't reach the API at http://127.0.0.1:8000.")
+        at = self.run_page(LIBRARY_PATH, FakeClient(errors={"list_kbs": error}))
+        self.assertIn("uvicorn", "\n".join(e.value for e in at.error))
+
+
 class DocumentsPageTest(PageTestCase):
     def test_kb_overview_and_picker_show_names_and_descriptions(self):
         at = self.run_page(DOCUMENTS_PATH, FakeClient())

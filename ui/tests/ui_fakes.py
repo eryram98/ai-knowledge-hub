@@ -164,7 +164,10 @@ class FakeClient:
         return self.kbs
 
     def list_documents(self, kb_id=None):
+        """documents is one list for every KB, or a dict of lists by kb_id."""
         self._call("list_documents", kb_id)
+        if isinstance(self.documents, dict):
+            return self.documents.get(kb_id, [])
         return self.documents
 
     def upload(self, kb_id, files):
