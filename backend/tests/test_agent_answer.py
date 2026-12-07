@@ -51,10 +51,10 @@ class TestPrompt(unittest.TestCase):
         self.assertEqual(build_answer_prompt("How big is the board?", HITS, KB_NAMES), (
             "Sources:\n"
             "\n"
-            "[1] (document: pico.pdf, page 7, knowledge base: hardware datasheets)\n"
+            "[1] (document: pico.pdf, page 7, knowledge base: Hardware datasheets)\n"
             "The board is 51 x 21 mm.\n"
             "\n"
-            "[2] (document: pico.pdf, pages 20-22, knowledge base: hardware datasheets)\n"
+            "[2] (document: pico.pdf, pages 20-22, knowledge base: Hardware datasheets)\n"
             "Input voltage is 1.8 to 5.5 V.\n"
             "\n"
             "[3] (document: aup.md, no page numbers, knowledge base: IT policies)\n"

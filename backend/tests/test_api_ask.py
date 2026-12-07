@@ -115,7 +115,7 @@ class TestAskAnswers(AskApiTestCase):
 
         prompt, system_instruction = self.llm.calls[1]
         self.assertEqual(system_instruction, ANSWER_SYSTEM_INSTRUCTION)
-        self.assertIn("knowledge base: hardware datasheets", prompt)
+        self.assertIn("knowledge base: Hardware datasheets", prompt)
         self.assertNotIn("passwords", prompt)  # the policy KB wasn't routed
         self.assertTrue(prompt.endswith("Question: " + DATASHEET_QUESTION))
 
@@ -179,7 +179,7 @@ class TestAskAnswers(AskApiTestCase):
         self.assertEqual({source["kb_id"] for source in body["sources"]}, set(KB_IDS))
         prompt = self.llm.calls[1][0]
         self.assertIn("knowledge base: IT policies", prompt)
-        self.assertIn("knowledge base: hardware datasheets", prompt)
+        self.assertIn("knowledge base: Hardware datasheets", prompt)
 
     def test_routed_kb_without_documents_gives_the_no_answer_reply_without_an_answer_call(self):
         response = self.ask(scripted_router(["hw_datasheets"]), ingest=False)

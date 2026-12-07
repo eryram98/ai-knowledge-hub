@@ -21,7 +21,7 @@ FAKE_OUTPUT_TOKENS = 20
 
 KB_INFOS = {
     "it_policies": KbInfo("it_policies", "IT policies", "public university IT policies and procedures"),
-    "hw_datasheets": KbInfo("hw_datasheets", "hardware datasheets",
+    "hw_datasheets": KbInfo("hw_datasheets", "Hardware datasheets",
                             "public hardware datasheets (pinouts, electrical characteristics, dimensions)"),
 }
 

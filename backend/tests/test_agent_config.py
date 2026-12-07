@@ -105,7 +105,7 @@ class TestLoadKbInfos(unittest.TestCase):
         infos = load_kb_infos(DEFAULT_KB_DESCRIPTIONS_PATH, KB_IDS)
         self.assertEqual(list(infos), list(KB_IDS))
         self.assertEqual(infos["it_policies"].name, "IT policies")
-        self.assertEqual(infos["hw_datasheets"].name, "hardware datasheets")
+        self.assertEqual(infos["hw_datasheets"].name, "Hardware datasheets")
         self.assertEqual(infos["it_policies"].description, "public university IT policies and procedures")
         self.assertEqual(infos["hw_datasheets"].description,
                          "public hardware datasheets (pinouts, electrical characteristics, dimensions)")
