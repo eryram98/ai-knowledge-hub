@@ -1,7 +1,9 @@
-"""Documents page: KB overview, upload, a self-refreshing status table and each document's chunking strategy.
+"""Documents page (Admin view): KB overview, a self-refreshing status table, each document's chunking strategy, and
+one "Manage documents" section with Upload and Delete tabs.
 
-F13: the status table shows when each document was ingested, its age (flagged stale past FRESHNESS_STALE_DAYS) and
-its source URL from data/corpus/MANIFEST.md. F12: the KB overview says whether each KB is searchable.
+F13: the status table says when each document was last updated (its ingestion age, flagged stale past
+FRESHNESS_STALE_DAYS) and links its source URL from data/corpus/MANIFEST.md. F12: a switched-off KB is marked in the
+overview (the switches are on the Operations page).
 """
 
 from datetime import datetime
@@ -9,6 +11,7 @@ from datetime import datetime
 import streamlit as st
 
 import ui_api_client
+import ui_format
 import ui_messages
 from ui_api_client import ApiClientError
 
@@ -25,21 +28,13 @@ def show_client_error(exc):
     (st.warning if level == ui_messages.LEVEL_WARNING else st.error)(text)
 
 
-def format_timestamp(value):
-    """'2026-10-22T10:00:00Z' -> '2026-10-22 10:00:00 UTC'; anything else is shown as is."""
-    if not value:
-        return ""
-    return value.replace("T", " ").replace("Z", " UTC") if value.endswith("Z") else value.replace("T", " ")
-
-
 def kb_overview_rows(kbs):
     return [{
-        "Knowledge base": kb["name"],
-        "Searchable": "Disabled" if kb.get("enabled") is False else "Yes",
+        "Knowledge base": kb["name"] + (" (switched off)" if kb.get("enabled") is False else ""),
         "Description": kb["description"],
+        "Ready": kb["counts"].get("success", 0),
         "Queued": kb["counts"].get("queued", 0),
         "Processing": kb["counts"].get("processing", 0),
-        "Ready": kb["counts"].get("success", 0),
         "Failed": kb["counts"].get("failed", 0),
         "Total": kb["total"],
     } for kb in kbs]
@@ -58,31 +53,36 @@ def upload_rows(response):
     return rows
 
 
-def age_label(document):
-    """'Today', '1 day', '12 days', with ' (stale)' past the freshness threshold; '' until ingested (F13)."""
-    days = document.get("age_days")
-    if days is None:
-        return ""
-    text = "Today" if days == 0 else "{0} day{1}".format(days, "" if days == 1 else "s")
-    return text + (" (stale)" if document.get("stale") else "")
+def last_updated(document):
+    """'3 days ago' (+ ' (stale)') since ingestion (F13); before that, the local time of its last status change."""
+    if document.get("age_days") is not None:
+        return ui_format.days_ago(document["age_days"], document.get("stale"))
+    return ui_format.local_time(document.get("updated_at"))
 
 
 def document_rows(documents):
-    return [{
-        "File": document["original_filename"],
-        "Status": ui_messages.status_label(document["ingestion_status"]),
-        "Uploaded": format_timestamp(document.get("upload_timestamp")),
-        "Last update": format_timestamp(document.get("updated_at")),
-        "Ingested": format_timestamp(document.get("ingested_at")),
-        "Age": age_label(document),
-        "Source": document.get("source_url"),
-        "Problem": (ui_messages.describe_failure(document.get("failure_code"), document.get("failure_reason"))
-                    if document["ingestion_status"] == "failed" else ""),
-        "Code": document.get("failure_code") or "",
-    } for document in documents]
+    """File, status, last updated and source; a Problem column only when a document failed."""
+    any_failed = any(document["ingestion_status"] == "failed" for document in documents)
+    rows = []
+    for document in documents:
+        row = {
+            "File": document["original_filename"],
+            "Status": ui_messages.status_label(document["ingestion_status"]),
+            "Last updated": last_updated(document),
+            "Source": document.get("source_url"),
+        }
+        if any_failed:
+            row["Problem"] = (ui_messages.describe_failure(document.get("failure_code"),
+                                                           document.get("failure_reason"))
+                              if document["ingestion_status"] == "failed" else "")
+        rows.append(row)
+    return rows
 
 
 STRATEGY_LABELS = {"baseline": "Baseline (fixed-size)", "table_aware": "Table-aware"}
+DIFFERS = "Differs"
+STRATEGY_COLUMNS = ["File", "Applied strategy", "Recommended strategy", "Advice", "Reason", "Pages", "Tables",
+                    "Table text %", "Chunks", "Table chunks"]
 
 
 def strategy_label(value):
@@ -97,10 +97,12 @@ def strategy_rows(documents):
             continue  # queued, processing, or failed before its text was saved
         structure = document.get("structure") or {}
         share = structure.get("table_char_share")
+        recommended = document.get("recommended_strategy")
         rows.append({
             "File": document["original_filename"],
             "Applied strategy": strategy_label(document["chunking_strategy"]),
-            "Recommended strategy": strategy_label(document.get("recommended_strategy")) or "Not available",
+            "Recommended strategy": strategy_label(recommended) or "Not available",
+            "Advice": [DIFFERS] if recommended and recommended != document["chunking_strategy"] else [],
             "Reason": document.get("recommendation_reason") or "",
             "Pages": structure.get("page_count"),
             "Tables": structure.get("table_count"),
@@ -138,7 +140,7 @@ def show_upload_result():
 def delete_label(document):
     return "{0} ({1}, uploaded {2})".format(
         document["original_filename"], ui_messages.status_label(document["ingestion_status"]),
-        format_timestamp(document.get("upload_timestamp")) or "unknown")
+        ui_format.local_time(document.get("upload_timestamp")) or "unknown")
 
 
 def delete_document(client, kb_id, document):
@@ -168,7 +170,6 @@ def show_delete_result():
 
 def delete_section(client, kb):
     """Pick a document, tick the confirmation, press Delete. Documents still queued or processing can't be deleted."""
-    st.subheader("Delete a document")
     show_delete_result()
     try:
         documents = client.list_documents(kb["kb_id"])
@@ -194,7 +195,7 @@ def delete_section(client, kb):
 
 client = ui_api_client.get_client()
 st.title("Documents")
-st.caption("Feed the hub. Every file is read, chunked and indexed right here on this laptop: no LLM, no cost.")
+st.caption("Add, check and remove documents. Ingestion runs on this laptop: no LLM, no cost.")
 
 try:
     kbs = client.list_kbs()
@@ -203,26 +204,30 @@ except ApiClientError as exc:
     st.stop()
 
 st.subheader("Knowledge bases")
-st.dataframe(kb_overview_rows(kbs), hide_index=True, width="stretch")
+st.dataframe(kb_overview_rows(kbs), hide_index=True, width="stretch", alt="Knowledge bases and document counts",
+             column_config={"Description": st.column_config.TextColumn(width="large")})
 
 kb_by_id = {kb["kb_id"]: kb for kb in kbs}
 kb_id = st.selectbox("Knowledge base", options=list(kb_by_id), format_func=lambda value: kb_by_id[value]["name"],
                      key="docs_kb_id")
 selected_kb = kb_by_id[kb_id]
-st.caption(selected_kb["description"])
 
-st.subheader("Upload")
-with st.form("upload_form", clear_on_submit=True):
-    chosen_files = st.file_uploader("Files to add to {0} (PDF, TXT or MD)".format(selected_kb["name"]),
-                                    type=["pdf", "txt", "md"], accept_multiple_files=True)
-    submitted = st.form_submit_button("Add files to {0}".format(selected_kb["name"]), type="primary")
-if submitted:
-    if not chosen_files:
-        st.warning("Choose at least one file first.")
-    else:
-        with st.spinner("Uploading {0} file(s)...".format(len(chosen_files))):
-            upload_files(client, selected_kb, chosen_files)
-show_upload_result()
+with st.expander("Manage documents", icon=":material/folder_managed:"):
+    upload_tab, delete_tab = st.tabs(["Upload", "Delete"])
+    with upload_tab:
+        with st.form("upload_form", clear_on_submit=True):
+            chosen_files = st.file_uploader("Files to add to {0} (PDF, TXT or MD)".format(selected_kb["name"]),
+                                            type=["pdf", "txt", "md"], accept_multiple_files=True)
+            submitted = st.form_submit_button("Add files to {0}".format(selected_kb["name"]), type="primary")
+        if submitted:
+            if not chosen_files:
+                st.warning("Choose at least one file first.")
+            else:
+                with st.spinner("Uploading {0} file(s)...".format(len(chosen_files))):
+                    upload_files(client, selected_kb, chosen_files)
+        show_upload_result()
+    with delete_tab:
+        delete_section(client, selected_kb)
 
 st.subheader("Documents in {0}".format(selected_kb["name"]))
 polling = st.session_state.get(POLLING_KEY, False)
@@ -242,12 +247,17 @@ def status_table(kb_id):
         st.session_state[POLLING_KEY] = needs_polling
         st.rerun(scope="app")
     if not documents:
-        st.info("No documents in this knowledge base yet. Upload one above.")
+        st.info("No documents in this knowledge base yet. Upload one under Manage documents.")
     else:
-        st.dataframe(document_rows(documents), hide_index=True, width="stretch",
-                     alt="Documents with status, ingestion time, age and source",
-                     column_config={"Source": st.column_config.LinkColumn(
-                         "Source", help="Public source URL from data/corpus/MANIFEST.md (empty when not listed)")})
+        st.dataframe(document_rows(documents), hide_index=True, width="stretch", placeholder="—",
+                     alt="Documents with status, last update and source",
+                     column_config={
+                         "File": st.column_config.TextColumn(width="large"),
+                         "Source": st.column_config.LinkColumn(
+                             "Source", display_text="Open",
+                             help="Public source URL from data/corpus/MANIFEST.md (empty when not listed)"),
+                         "Problem": st.column_config.TextColumn(width="large"),
+                     })
         if any(document.get("stale") for document in documents):
             st.caption("Stale: ingested longer ago than FRESHNESS_STALE_DAYS. Check the source for a newer version.")
     note = " Refreshing every {0} s while files are queued or processing.".format(POLL_SECONDS) if needs_polling else ""
@@ -256,15 +266,24 @@ def status_table(kb_id):
     strategies = strategy_rows(documents)
     if strategies:
         st.markdown("**Chunking strategy**")
-        st.caption("Applied: how the document was chunked when it was processed. Recommended: what the "
-                   "structure analysis suggests (tables, share of text in tables, headings, line length).")
-        st.dataframe(strategies, hide_index=True, width="stretch",
+        st.caption("Applied: how the document was chunked. Recommended: what the structure analysis suggests "
+                   "(tables, share of text in tables, headings, line length).")
+        st.dataframe(strategies, hide_index=True, width="stretch", column_order=STRATEGY_COLUMNS, placeholder="—",
                      alt="Applied and recommended chunking strategy per document",
                      column_config={
+                         "File": st.column_config.TextColumn(width="medium", pinned=True),
+                         "Applied strategy": st.column_config.TextColumn("Applied", width=150),
+                         "Recommended strategy": st.column_config.TextColumn("Recommended", width=150),
+                         "Advice": st.column_config.MultiselectColumn(
+                             "Advice", options=[DIFFERS], color="orange", width=90, disabled=True,
+                             help="The recommendation differs from the strategy applied"),
                          "Reason": st.column_config.TextColumn(width="large"),
-                         "Table text %": st.column_config.NumberColumn(format="%.1f%%"),
+                         "Pages": st.column_config.NumberColumn(width=70),
+                         "Tables": st.column_config.NumberColumn(width=70),
+                         "Table text %": st.column_config.NumberColumn(format="%.1f%%", width=100),
+                         "Chunks": st.column_config.NumberColumn(width=80),
+                         "Table chunks": st.column_config.NumberColumn(width=100),
                      })
 
 
 status_table(kb_id)
-delete_section(client, selected_kb)

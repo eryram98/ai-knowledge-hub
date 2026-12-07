@@ -10,6 +10,21 @@ entries go at the top of the "Session log (archived)" section below this line.
 
 New entries go here, newest first. The snapshot below keeps its own older session log.
 
+### 2026-12-06: Customer and Admin views (branch `ethan/customer-admin-views`, from `main` `6e69776`)
+
+Ethan's audit list, one commit per step: 1 "View as" switch + `st.navigation` sections + customer Ask (`5701d5a`);
+2 Library (`8e21b08`); 3 admin Technical details (`e04b79d`); 4 Documents (`455f256`); 5 Operations formatting
+(`19ea4d1`, amended once before any push: the first version was committed with a 121-character line because the
+checks and the commit ran in one chained command); 6 Operations charts (`a45eb2f`); then DEMO_SCRIPT rewritten
+customer → admin and the table snippet shown as plain text. Skipped: `paddingTop` (no such option in Streamlit 1.65;
+CSS ruled out by Ethan). Checks: backend 533 OK (6 skipped), UI 97 OK, scripts 60 OK, Ruff clean; one intermittent
+backend error in 1 of 8 runs (no backend change, traceback not captured). Screenshots at 1600 and 1400 px through
+a replay API (reads from the running API, `/ask` and the judge answered from recorded data, no Gemini calls).
+Palette validator: theme teal `#0E7C6B` fails the chroma floor and orange `#D9822B` is 2.76:1 on `#FBF8F2`;
+`#008C74` / `#C46A16` pass every check (CVD ΔE 10.4, normal 22.1).
+Then, on Ethan's OK, SPEC.md's UI paragraph and the F5, F7 and F13 "Done when" lines were updated to the two
+views (open question 11, resolved).
+
 ### 2026-12-03: UI polish (branch `ethan/ui-polish`, from `main` `8860573`)
 
 - Theme "Circuit and ink" in `.streamlit/config.toml` (no CSS), logo SVGs, page taglines, example-question pills on Ask
@@ -856,10 +871,12 @@ Moved 2026-12-01, unchanged. Each is also recorded in `docs/SPEC.md` section 2 (
 
 ## AI-written code (rows before 2026-10-26)
 
-Moved from PROGRESS.md's "AI-written code" list on 2026-12-01, unchanged.
+Moved from PROGRESS.md's "AI-written code" list on 2026-12-01, unchanged; the 2026-10-26 and 2026-10-27 rows followed on 2026-12-06.
 
 | Date | Files | Tool | Reviewed by | Notes |
 |---|---|---|---|---|
+| 2026-10-27 | `DELETE /kbs/{kb_id}/documents/{document_id}` and cleanup in `api_app.py`; `delete_document` in the status repository (Erynn's); `document_busy` in the error model and `api_errors.py`; `ApiClient.delete_document`, `document_busy` text and the Delete section on Documents; `test_api_delete_document.py` and UI test additions | Claude Code | Ethan (to review), Erynn (her repository and error model) | Delete document |
+| 2026-10-26 | `scripts/start_demo.ps1`, `scripts/stop_demo.ps1`, `start_demo.bat`, `stop_demo.bat`; DEMO_SCRIPT "Quick start"; `logs/` in `.gitignore` | Claude Code | Ethan (to review) | Demo launcher |
 | 2026-10-22 | `scripts/` (`demo_common`, `seed_corpus`, `run_eval`, 2 test files); `data/eval/eval_set.jsonl`; `docs/DEMO_SCRIPT.md`; `ApiClient.document_statuses` and its test; `ruff.toml`, `.gitignore`, AGENTS.md and SPEC.md check lines | Claude Code | Ethan (to review) | F6 |
 | 2026-10-22 | All of `ui/` (app, config, API client, messages, both views, 6 test files); `.streamlit/config.toml`; UI lines in `requirements.txt`, `.env.example`, `ruff.toml`; SPEC and AGENTS.md check edits; `/finish-feature` SKILL.md; this trim and `PROGRESS_ARCHIVE.md` | Claude Code | Ethan (to review), Erynn (PR) | F5 and docs |
 | 2026-10-22 | 504 retry (`agent_gemini.py`); thinking and timeout config (`agent_config.py`); `thinking` in `answer_question`, **`route()`** and `/ask`; `.env.example`; tests in 6 agent/API test files; SPEC and ROUTER_EXPLAINED edits | Claude Code | Ethan (to review) | F4 reliability follow-up |
