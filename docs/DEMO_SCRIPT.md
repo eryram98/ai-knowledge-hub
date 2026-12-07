@@ -56,7 +56,7 @@ The pages below are in the **Admin** view: in the sidebar, set **View as** to Ad
 
 ### 2. Upload a small file (45 s)
 
-- Still on `hardware datasheets`: upload `%TEMP%\pico2-notes.txt`. Its status goes Queued → Processing → Ready by
+- Still on `hardware datasheets`: open **Manage documents** → **Upload** and add `%TEMP%\pico2-notes.txt`. Its status goes Queued → Processing → Ready by
   itself (refreshing every 2 s, stopping when done). Its recommendation is `baseline`: "Not a PDF: table-aware
   extraction only changes PDFs, so fixed-size chunks."
 - Say: any team adds documents the same way; ingestion makes no LLM calls (local embeddings), so it costs $0.

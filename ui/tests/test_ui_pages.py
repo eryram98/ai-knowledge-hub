@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from streamlit.testing.v1 import AppTest
 
 import ui_api_client
+import ui_format
 import ui_messages
 import ui_view
 from ui_api_client import KIND_BUSY, KIND_CONNECTION, ApiClientError
@@ -166,7 +167,8 @@ class DocumentsPageTest(PageTestCase):
         picker = at.selectbox(key="docs_kb_id")
         self.assertEqual(picker.value, "it_policies")
         self.assertEqual(picker.format_func("hw_datasheets"), "Hardware datasheets")
-        self.assertIn("University IT policies and procedures.", all_text(at))
+        self.assertEqual(overview[0]["Description"], "University IT policies and procedures.")
+        self.assertNotIn("Searchable", overview[0])  # the switches live on the Operations page
 
     def test_status_table_shows_plain_language_failures(self):
         client = FakeClient(documents=[
@@ -180,10 +182,17 @@ class DocumentsPageTest(PageTestCase):
         self.assertEqual(rows[0]["Status"], ui_messages.status_label("success"))
         self.assertEqual(rows[0]["Problem"], "")
         self.assertEqual(rows[1]["Problem"], ui_messages.ERROR_TEXT["empty_content"])
-        self.assertEqual(rows[1]["Code"], "empty_content")
         self.assertIn("Upload the file again", rows[2]["Problem"])
-        self.assertEqual(rows[0]["Uploaded"], "2026-10-22 10:00:00 UTC")
+        self.assertNotIn("Code", rows[1])  # the plain-language Problem replaces the raw code
+        # Not ingested, so "Last updated" is the local time of the last status change.
+        self.assertEqual(rows[0]["Last updated"], ui_format.local_time("2026-10-22T10:00:05Z"))
         self.assertIn(("list_documents", "it_policies"), client.calls)
+
+    def test_status_table_has_no_problem_column_when_nothing_failed(self):
+        at = self.run_page(DOCUMENTS_PATH, FakeClient(documents=[document("ok.pdf", "success"),
+                                                                 document("new.pdf", "queued")]))
+        rows = dataframe_rows(at, 1)
+        self.assertEqual(set(rows[0]), {"File", "Status", "Last updated", "Source"})
 
     def test_strategy_table_shows_applied_and_recommended_strategy_with_reason(self):
         client = FakeClient(documents=[
@@ -194,15 +203,16 @@ class DocumentsPageTest(PageTestCase):
             document("new.pdf", "queued"),
         ])
         at = self.run_page(DOCUMENTS_PATH, client)
-        rows = dataframe_rows(at, 2)
+        # The Advice cells (chips) come back as arrays.
+        rows = [dict(row, Advice=list(row["Advice"])) for row in dataframe_rows(at, 2)]
         self.assertEqual([row["File"] for row in rows], ["Process_UserData.pdf", "pico-w.pdf"])  # queued: no row
         self.assertEqual(rows[0], {
             "File": "Process_UserData.pdf", "Applied strategy": "Table-aware", "Recommended strategy": "Table-aware",
-            "Reason": "1 table holds 32% of the text.", "Pages": 2, "Tables": 1, "Table text %": 31.7,
-            "Chunks": 6, "Table chunks": 2,
+            "Advice": [], "Reason": "1 table holds 32% of the text.", "Pages": 2, "Tables": 1,
+            "Table text %": 31.7, "Chunks": 6, "Table chunks": 2,
         })
-        self.assertEqual((rows[1]["Applied strategy"], rows[1]["Recommended strategy"]),
-                         ("Table-aware", "Baseline (fixed-size)"))
+        self.assertEqual((rows[1]["Applied strategy"], rows[1]["Recommended strategy"], rows[1]["Advice"]),
+                         ("Table-aware", "Baseline (fixed-size)", ["Differs"]))  # the "Differs" chip
         self.assertIn("Chunking strategy", all_text(at))
         self.assertEqual(len(dataframe_rows(at, 1)), 3)  # the status table still lists every document
 
@@ -217,8 +227,8 @@ class DocumentsPageTest(PageTestCase):
         ])
         at = self.run_page(DOCUMENTS_PATH, client)
         rows = dataframe_rows(at, 1)
-        self.assertEqual([row["Age"] for row in rows], ["214 days (stale)", "1 day", ""])
-        self.assertEqual(rows[0]["Ingested"], "2026-05-01 10:00:00 UTC")
+        self.assertEqual([row["Last updated"] for row in rows],
+                         ["214 days ago (stale)", "Yesterday", ui_format.local_time("2026-10-22T10:00:05Z")])
         self.assertEqual(rows[0]["Source"], "https://datasheets.example/pico.pdf")
         self.assertNotIsInstance(rows[1]["Source"], str)  # no URL (pandas shows the null as NaN)
         self.assertIn("Stale: ingested longer ago than FRESHNESS_STALE_DAYS", all_text(at))
@@ -226,7 +236,8 @@ class DocumentsPageTest(PageTestCase):
     def test_kb_overview_says_which_kbs_are_disabled(self):
         kbs = [dict(KBS[0]), dict(KBS[1], enabled=False)]
         at = self.run_page(DOCUMENTS_PATH, FakeClient(kbs=kbs))
-        self.assertEqual([row["Searchable"] for row in dataframe_rows(at, 0)], ["Yes", "Disabled"])
+        self.assertEqual([row["Knowledge base"] for row in dataframe_rows(at, 0)],
+                         ["IT policies", "Hardware datasheets (switched off)"])
 
     def test_strategy_table_is_hidden_until_a_document_is_processed(self):
         at = self.run_page(DOCUMENTS_PATH, FakeClient(documents=[document("new.pdf", "queued")]))
@@ -252,6 +263,14 @@ class DocumentsPageTest(PageTestCase):
                            session_state={"docs_polling": True})
         self.assertFalse(at.session_state["docs_polling"])
         self.assertNotIn("Refreshing every", all_text(at))
+
+    def test_upload_and_delete_sit_in_one_collapsed_manage_section(self):
+        at = self.run_page(DOCUMENTS_PATH, FakeClient(documents=[document("a.pdf", "success")]))
+        self.assertEqual([expander.label for expander in at.expander], ["Manage documents"])
+        self.assertFalse(at.expander[0].proto.expanded)
+        self.assertEqual([tab.label for tab in at.tabs], ["Upload", "Delete"])
+        self.assertEqual(len(at.tabs[0].get("file_uploader")), 1)
+        self.assertIn("Delete document", [button.label for button in at.tabs[1].button])
 
     def test_empty_kb_has_an_empty_state(self):
         at = self.run_page(DOCUMENTS_PATH, FakeClient())
@@ -303,7 +322,8 @@ class DocumentsPageTest(PageTestCase):
         client = FakeClient(documents=[document("a.pdf", "success"), document("b.pdf", "success")])
         at = self.run_page(DOCUMENTS_PATH, client)
         self.assertTrue(self.delete_button(at).disabled)
-        self.assertEqual(at.selectbox[1].options[0], "a.pdf (Ready, uploaded 2026-10-22 10:00:00 UTC)")
+        self.assertEqual(at.selectbox[1].options[0],
+                         "a.pdf (Ready, uploaded {0})".format(ui_format.local_time("2026-10-22T10:00:00Z")))
         at.selectbox[1].select("doc-b.pdf")
         at.run()
         at.checkbox[0].check()

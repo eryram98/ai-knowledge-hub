@@ -267,7 +267,7 @@ def show_technical_details(outcome, kb_names, client):
                     st.warning(text)
                 else:
                     st.caption(text, help=help_text)
-            st.dataframe(retrieval_rows(sources, kb_names), hide_index=True, width="stretch",
+            st.dataframe(retrieval_rows(sources, kb_names), hide_index=True, width="stretch", placeholder="—",
                          alt="Every source the model saw, with its ranks, re-rank score and chunk id",
                          column_config={
                              "#": st.column_config.NumberColumn(width=40, pinned=True),
