@@ -1,5 +1,6 @@
 """The app's views and pages through Streamlit's AppTest, with the API client patched to a fake."""
 
+import json
 import logging
 import os
 import sys
@@ -9,6 +10,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from streamlit import dataframe_util
 from streamlit.testing.v1 import AppTest
 
 import ui_api_client
@@ -16,7 +18,7 @@ import ui_format
 import ui_messages
 import ui_view
 from ui_api_client import KIND_BUSY, KIND_CONNECTION, ApiClientError
-from ui_fakes import KBS, FakeClient, ask_result, document, judge_result, strategy, usage_result
+from ui_fakes import KBS, FakeClient, ask_result, document, figures, judge_result, strategy, usage_result
 
 UI_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 APP_PATH = os.path.join(UI_DIR, "app.py")
@@ -719,6 +721,48 @@ class OperationsPageTest(PageTestCase):
         at = self.run_page(OPERATIONS_PATH, FakeClient(errors={"list_kbs": error}))
         self.assertTrue(list(at.error) or list(at.warning))
         self.assertEqual([], list(at.toggle))
+
+    def charts(self, at):
+        """The page's Altair charts, in page order."""
+        return list(at.get("vega_lite_chart"))
+
+    def chart_values(self, chart):
+        """A chart's data rows: Streamlit sends a DataFrame as Arrow datasets beside the Vega-Lite spec."""
+        rows = []
+        for dataset in chart.proto.datasets:
+            rows.extend(dataframe_util.convert_arrow_bytes_to_pandas_df(dataset.data.data).to_dict("records"))
+        return rows
+
+    def test_charts_show_cost_and_tokens_per_kb_tokens_per_step_and_latency(self):
+        at = self.run_page(OPERATIONS_PATH, FakeClient(usage_response=usage_result()))
+        charts = self.charts(at)
+        self.assertEqual(len(charts), 4)
+        specs = [json.loads(chart.proto.spec) for chart in charts]
+        cost, tokens, steps, latency = (self.chart_values(chart) for chart in charts)
+        self.assertEqual([(row["Knowledge base"], row["Cost label"]) for row in cost],
+                         [("IT policies", "$0.0012"), ("Hardware datasheets", "$0.0012")])  # no off-topic today
+        self.assertEqual([row["Tokens"] for row in tokens], [3550, 3550])
+        self.assertEqual([(row["Step"], row["Kind"], row["Tokens"]) for row in steps], [
+            ("route", "Input", 300), ("route", "Output", 20), ("answer", "Input", 6700), ("answer", "Output", 30),
+            ("judge", "Input", 0), ("judge", "Output", 0)])
+        self.assertEqual(specs[2]["encoding"]["color"]["scale"]["range"], ["#008C74", "#C46A16"])
+        self.assertEqual([(row["Question #"], row["Latency (s)"]) for row in latency], [(1, 2.8)])
+        text = all_text(at)
+        for title in ("Est. cost per knowledge base", "Tokens per knowledge base", "Tokens per step",
+                      "Latency of recent questions"):
+            self.assertIn(title, text)
+
+    def test_all_time_charts_include_off_topic_questions(self):
+        at = self.run_page(OPERATIONS_PATH, FakeClient(usage_response=usage_result()))
+        at.segmented_control(key="ops_period").set_value("all_time").run()
+        cost = self.chart_values(self.charts(at)[0])
+        self.assertEqual([row["Knowledge base"] for row in cost],
+                         ["IT policies", "Hardware datasheets", "No KB (off-topic)"])
+
+    def test_no_charts_without_questions(self):
+        at = self.run_page(OPERATIONS_PATH, FakeClient(usage_response=usage_result(today=figures(), recent=[])))
+        self.assertEqual([], self.charts(at))
+        self.assertIn("nothing to chart", all_text(at))
 
 
 if __name__ == "__main__":

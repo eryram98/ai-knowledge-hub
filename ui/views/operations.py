@@ -8,6 +8,8 @@ uses is billed $0. Times are shown in the laptop's local time. The detailed tabl
 
 from datetime import datetime
 
+import altair as alt
+import pandas as pd
 import streamlit as st
 
 import ui_api_client
@@ -26,6 +28,14 @@ OUTCOME_LABELS = {
 }
 
 format_usd = ui_format.format_usd
+
+# Chart colours: the theme's teal and orange, one step more saturated and darker so both pass the palette checks
+# (chroma, colour-blind separation, 3:1 against the warm-paper surface). A single series always uses the teal.
+INPUT_COLOR = "#008C74"
+OUTPUT_COLOR = "#C46A16"
+SURFACE_COLOR = "#FBF8F2"
+CHART_HEIGHT = 220
+UNROUTED_LABEL = "No KB (off-topic)"
 
 
 def format_price(value):
@@ -155,6 +165,106 @@ def price_rows(prices):
             for name, entry in prices["models"].items()]
 
 
+def kb_chart_rows(usage, period):
+    """Cost and tokens per KB for the period; the off-topic row only when it has questions."""
+    entries = [(entry["name"], entry[period]) for entry in usage["per_kb"]]
+    unrouted = usage["unrouted"][period]
+    if unrouted["queries"]:
+        entries.append((UNROUTED_LABEL, unrouted))
+    return [{
+        "Knowledge base": name, "Questions": figures["queries"],
+        "Cost": figures["estimated_cost_usd"] or 0.0, "Cost label": format_usd(figures["estimated_cost_usd"]),
+        "Input tokens": figures["input_tokens"], "Output tokens": figures["output_tokens"],
+        "Tokens": figures["input_tokens"] + figures["output_tokens"],
+    } for name, figures in entries]
+
+
+def step_chart_rows(figures):
+    """One row per step and token kind, input first, for the stacked bars."""
+    return [{"Step": step, "Kind": kind, "Tokens": figures["tokens_by_step"][step][key], "Order": order}
+            for step in STEPS
+            for order, (kind, key) in enumerate((("Input", "input_tokens"), ("Output", "output_tokens")))]
+
+
+def latency_chart_rows(usage):
+    """The recent questions with a latency, oldest first, numbered."""
+    timed = [entry for entry in reversed(usage["recent_queries"]) if entry.get("total_latency_ms") is not None]
+    return [{"Question #": number, "Latency (s)": round(entry["total_latency_ms"] / 1000.0, 2),
+             "Asked": ui_format.local_time(entry["asked_at"]), "Question": entry["question"]}
+            for number, entry in enumerate(timed, start=1)]
+
+
+def kb_bar(rows, field, title, label_field, label_title, axis_format):
+    """A horizontal bar per KB (single series, so no legend), rounded at the data end, with a hover tooltip."""
+    return alt.Chart(pd.DataFrame(rows)).mark_bar(
+        color=INPUT_COLOR, cornerRadiusEnd=4, height={"band": 0.55},
+    ).encode(
+        y=alt.Y("Knowledge base:N", title=None, sort=None, axis=alt.Axis(labelLimit=180)),
+        x=alt.X("{0}:Q".format(field), title=title, axis=alt.Axis(format=axis_format, tickCount=4)),
+        tooltip=[alt.Tooltip("Knowledge base:N"), alt.Tooltip("{0}:N".format(label_field), title=label_title),
+                 alt.Tooltip("Questions:Q")],
+    ).properties(height=CHART_HEIGHT)
+
+
+def cost_chart(rows):
+    return kb_bar(rows, "Cost", "Est. cost (USD)", "Cost label", "Est. cost", "$.3")
+
+
+def tokens_chart(rows):
+    rows = [dict(row, **{"Tokens label": "{0:,} in / {1:,} out".format(row["Input tokens"], row["Output tokens"])})
+            for row in rows]
+    return kb_bar(rows, "Tokens", "Tokens (input + output)", "Tokens label", "Tokens", "~s")
+
+
+def step_chart(rows):
+    """Input and output tokens per step, stacked, with a 2 px surface gap between the segments."""
+    return alt.Chart(pd.DataFrame(rows)).mark_bar(stroke=SURFACE_COLOR, strokeWidth=2).encode(
+        x=alt.X("Step:N", title=None, sort=list(STEPS), axis=alt.Axis(labelAngle=0)),
+        y=alt.Y("Tokens:Q", title="Tokens", stack="zero"),
+        color=alt.Color("Kind:N", title=None, scale=alt.Scale(domain=["Input", "Output"],
+                                                               range=[INPUT_COLOR, OUTPUT_COLOR]),
+                        legend=alt.Legend(orient="top")),
+        order=alt.Order("Order:Q"),
+        tooltip=[alt.Tooltip("Step:N"), alt.Tooltip("Kind:N"), alt.Tooltip("Tokens:Q", format=",")],
+    ).properties(height=CHART_HEIGHT)
+
+
+def latency_chart(rows):
+    """Latency of the recent questions, oldest to newest: a 2 px line with 8 px points and a tooltip each."""
+    return alt.Chart(pd.DataFrame(rows)).mark_line(
+        color=INPUT_COLOR, strokeWidth=2, point=alt.OverlayMarkDef(color=INPUT_COLOR, size=64, filled=True),
+    ).encode(
+        x=alt.X("Question #:O", title="Recent questions, oldest to newest", axis=alt.Axis(labelAngle=0)),
+        y=alt.Y("Latency (s):Q", title="Latency (s)"),
+        tooltip=[alt.Tooltip("Asked:N"), alt.Tooltip("Question:N"), alt.Tooltip("Latency (s):Q", format=".1f")],
+    ).properties(height=CHART_HEIGHT)
+
+
+def chart_card(column, title, chart, alt_text):
+    with column.container(border=True, height="stretch"):
+        st.markdown("**{0}**".format(title))
+        st.altair_chart(chart, width="stretch", alt=alt_text)
+
+
+def show_charts(usage, period, figures):
+    """Four small charts; a period without questions or judge calls has nothing to chart."""
+    if figures["queries"] or figures["judge_only_calls"]:
+        kb_rows = kb_chart_rows(usage, period)
+        top = st.columns(2)
+        chart_card(top[0], "Est. cost per knowledge base", cost_chart(kb_rows), "Estimated cost per knowledge base")
+        chart_card(top[1], "Tokens per knowledge base", tokens_chart(kb_rows), "Tokens per knowledge base")
+        bottom = st.columns(2)
+        chart_card(bottom[0], "Tokens per step", step_chart(step_chart_rows(figures)),
+                   "Input and output tokens per LLM step: route, answer, judge")
+    else:
+        bottom = st.columns(2)
+        bottom[0].info("No questions in this period yet, so there is nothing to chart.")
+    latency_rows = latency_chart_rows(usage)
+    if latency_rows:
+        chart_card(bottom[1], "Latency of recent questions", latency_chart(latency_rows),
+                   "Latency of the most recent questions, oldest to newest")
+
+
 def period_notes(usage, period, figures):
     notes = []
     if period == "today":
@@ -239,6 +349,7 @@ with st.container(horizontal=True):
 notes = period_notes(usage, period, figures)
 if notes:
     st.caption(" ".join(notes))
+show_charts(usage, period, figures)
 
 st.subheader("Details")
 with st.expander("Per knowledge base"):
