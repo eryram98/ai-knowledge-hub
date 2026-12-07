@@ -44,6 +44,14 @@ POST /evaluate/answer (optional, LLM call 3) → Judge Agent scores 1-5 → toke
 
 `POST /search` is the same retrieval without the router or any LLM call. The eval script and the warm-up use it.
 
+## UI views (presentation only, not security)
+
+The Streamlit UI has a sidebar **View as** switch. **Customer**: Library (enabled KBs and their ready documents,
+read-only) and Ask (the answer, one routing line, cited sources). **Admin**: Ask with a collapsed "Technical
+details" section, Documents (upload, delete, strategy) and Operations (quality, cost, KB switches). There is no
+login: anyone can switch, and the REST API behind both views is the same and open. Hiding disabled KBs from the
+Library stands in for "the KBs you have access to"; real per-user access is future work (below).
+
 ## MCP server (design only, not built)
 
 Goal: other agents use the Hub as a tool instead of building their own pipeline, with the same governance.
@@ -91,4 +99,8 @@ before the demo, for no gain to the demo.
    revision date (datasheet release history, policy revision date) and flag superseded versions.
 7. **Durable job queue:** the queue is in memory, so an interrupted document must be re-uploaded. A SQLite-backed
    or external queue (with retries) would survive restarts and allow more than one worker.
-8. Also out of scope: duplicate handling beyond the current policy (F10), Azure deployment, production security.
+8. **Per-user KB access via SSO groups:** sign-in (OIDC) and a group → KB mapping, so the Customer view lists
+   and routes only the caller's KBs and the Admin view needs an admin group. Today's view switch is not security.
+9. **Move or copy a document between KBs:** today a document is deleted and uploaded again into the other KB.
+   A move would re-index its chunks into the target collection and BM25 index without re-extracting the file.
+10. Also out of scope: duplicate handling beyond the current policy (F10), Azure deployment, production security.

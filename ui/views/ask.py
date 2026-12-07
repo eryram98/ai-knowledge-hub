@@ -1,4 +1,7 @@
-"""Ask page: a question goes to POST /ask; shows the answer, routing, sources, latency and token usage.
+"""Ask page, in both views: a question goes to POST /ask.
+
+Customer view: the answer first, one routing line ("Routed to ... — why"), and the cited sources with document,
+page and link. Admin view: the same, plus latency, token usage and every source with its ranks.
 
 Each source shows its RRF rank and, when the cross-encoder re-ranked the RRF candidates (F7), its
 re-ranked position, for example "RRF #13 → #1".
@@ -17,6 +20,7 @@ import streamlit as st
 
 import ui_api_client
 import ui_messages
+import ui_view
 from ui_api_client import ApiClientError
 
 OUTCOME_KEY = "ask_outcome"
@@ -24,6 +28,8 @@ JUDGE_BUTTON_KEY = "ask_judge"
 QUESTION_KEY = "ask_question"
 EXAMPLE_KEY = "ask_example"
 MAX_QUESTION_CHARS = 2000
+CUSTOMER_SPINNER = "Finding the answer..."
+ADMIN_SPINNER = "Routing, searching both indexes, re-ranking, then writing a grounded answer..."
 # Clicking one fills the question box (docs/DEMO_SCRIPT.md uses the first, second and fourth).
 EXAMPLE_QUESTIONS = {
     "Pico W chip + hotel Wi-Fi rule": "For a customer demo, which wireless chip does the Pico W use, and must "
@@ -123,11 +129,12 @@ def source_link(source):
     return "[Source document]({0})".format(url.replace(")", "%29").replace(" ", "%20"))
 
 
-def badges(result):
+def badges(result, fallback=True):
+    """Outcome badges; fallback=False leaves out the routing fallback, which only the Admin view shows."""
     found = []
     if result["off_topic"]:
         found.append(":orange-badge[Off-topic]")
-    if result["routing_fallback"]:
+    if fallback and result["routing_fallback"]:
         found.append(":red-badge[Routing fell back to all KBs]")
     if result.get("all_kbs_disabled"):
         found.append(":red-badge[Every knowledge base is disabled]")
@@ -174,6 +181,76 @@ def judge_section(outcome, client):
                 outcome["judge"] = {"error": ui_messages.client_error_text(exc)}
     if "judge" in outcome:
         show_judge(outcome["judge"])
+
+
+def routing_line(result, kb_names):
+    """One line: the routed KBs as a badge, outcome badges, the switched-off KBs, then the router's reason."""
+    routed = ", ".join(kb_names.get(kb_id, kb_id) for kb_id in result["kb_ids"]) or "no knowledge base"
+    parts = [":blue-badge[Routed to {0}]".format(routed)] + customer_badges(result, kb_names)
+    reason = escape_markdown(result["route_reason"])
+    return " ".join(parts) + (" — " + reason if reason else "")
+
+
+def customer_badges(result, kb_names):
+    """Off-topic, every KB disabled or no answer, and which KBs were switched off; no routing internals."""
+    found = badges(result, fallback=False)
+    disabled = result.get("disabled_kb_ids") or []
+    if disabled and not result.get("all_kbs_disabled"):
+        found.append(":orange-badge[Not searched, switched off: {0}]".format(
+            ", ".join(kb_names.get(kb_id, kb_id) for kb_id in disabled)))
+    return found
+
+
+def cited_title(source):
+    return "[{0}] {1} · {2}".format(source["number"], source["document"],
+                                    page_label(source.get("page_start"), source.get("page_end")))
+
+
+def table_snippet(snippet):
+    """Put a table chunk's rows back on their own lines.
+
+    The API collapses a snippet's whitespace, so 'Table from x.pdf, page 1 | A | B | | --- | --- | | 1 | 2 |' arrives
+    on one line. The separator row gives the column count; every row is that many cells plus the empty gap between
+    two pipes. Anything that doesn't have that shape is returned unchanged.
+    """
+    start = snippet.find("|")
+    if start < 0:
+        return snippet
+    caption, cells = snippet[:start].strip(), snippet[start:].split("|")[1:]
+    dashes = [index for index, cell in enumerate(cells) if cell.strip() and set(cell.strip()) <= set("-:")]
+    columns = dashes[0] - 1 if dashes else 0
+    if columns < 1 or cells[columns].strip() or dashes[:columns] != list(range(columns + 1, 2 * columns + 1)):
+        return snippet
+    lines = [caption] if caption else []
+    for row_start in range(0, len(cells), columns + 1):
+        row = [cell.strip() for cell in cells[row_start:row_start + columns]]
+        if any(row):
+            lines.append("| " + " | ".join(row) + (" |" if len(row) == columns else ""))
+    return "\n".join(lines)
+
+
+def show_snippet(source):
+    """A table chunk is Markdown table text: one row per line in monospace keeps its columns readable."""
+    if source.get("chunk_type") == "table":
+        st.code(table_snippet(source["snippet"]), language="markdown", wrap_lines=True)
+    else:
+        st.markdown(escape_markdown(source["snippet"]))
+
+
+def show_customer_result(result, kb_names):
+    """The answer as the main element, the routing on one line, and only the sources the answer cites."""
+    st.markdown(routing_line(result, kb_names))
+    with st.container(border=True):
+        st.markdown(escape_markdown(result["answer"]))
+    cited = [source for source in ordered_sources(result["sources"]) if source["cited"]]
+    if cited:
+        st.subheader("Sources")
+        for source in cited:
+            with st.expander(cited_title(source)):
+                show_snippet(source)
+                link = source_link(source)
+                if link:
+                    st.markdown(link)
 
 
 def use_example():
@@ -229,8 +306,8 @@ def show_result(result, latency_seconds, kb_names, outcome=None, client=None):
 
 
 client = ui_api_client.get_client()
+admin = ui_view.is_admin()
 st.title("Ask")
-st.caption("Ask in plain words. The router decides where to look, and every claim comes with its receipt.")
 
 try:
     kbs = client.list_kbs()
@@ -242,7 +319,7 @@ kb_names = {kb["kb_id"]: kb["name"] for kb in kbs}
 st.pills("Try one", options=list(EXAMPLE_QUESTIONS), key=EXAMPLE_KEY, on_change=use_example,
          help="Fills the question box with an example; edit it or press Ask.")
 with st.form("ask_form"):
-    question = st.text_area("Question", max_chars=MAX_QUESTION_CHARS, key=QUESTION_KEY,
+    question = st.text_area("Question", max_chars=MAX_QUESTION_CHARS, key=QUESTION_KEY, height=80,
                             placeholder="For example: What are the board dimensions of the Pico?")
     submitted = st.form_submit_button("Ask", type="primary")
 if submitted:
@@ -250,7 +327,7 @@ if submitted:
         st.warning("Type a question first.")
     else:
         started = time.perf_counter()
-        with st.spinner("Routing, searching both indexes, re-ranking, then writing a grounded answer..."):
+        with st.spinner(ADMIN_SPINNER if admin else CUSTOMER_SPINNER, show_time=True):
             try:
                 outcome = {"result": client.ask(question.strip())}
             except ApiClientError as exc:
@@ -265,9 +342,10 @@ if outcome is None:
     st.info("Ask a question about {0}. You don't pick a knowledge base: the question is routed for you.".format(
         covered))
 else:
-    st.markdown("**Question:** " + escape_markdown(outcome["question"]))
     if "error" in outcome:
         level, text = outcome["error"]
         (st.warning if level == ui_messages.LEVEL_WARNING else st.error)(text)
-    else:
+    elif admin:
         show_result(outcome["result"], outcome["latency"], kb_names, outcome=outcome, client=client)
+    else:
+        show_customer_result(outcome["result"], kb_names)

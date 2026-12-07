@@ -39,6 +39,8 @@ say so. Measured: `/ask` usually takes 2-4 s, but has taken 18-110 s at bad time
 
 ## The flow
 
+The pages below are in the **Admin** view: in the sidebar, set **View as** to Admin first.
+
 ### 1. Documents: strategy recommendation (1 min)
 
 - Documents page, KB `hardware datasheets`. Point at the document table: status, age ("ingested N days ago"),

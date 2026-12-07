@@ -1,4 +1,4 @@
-"""The Documents and Ask pages through Streamlit's AppTest, with the API client patched to a fake."""
+"""The app's views and pages through Streamlit's AppTest, with the API client patched to a fake."""
 
 import logging
 import os
@@ -13,6 +13,7 @@ from streamlit.testing.v1 import AppTest
 
 import ui_api_client
 import ui_messages
+import ui_view
 from ui_api_client import KIND_BUSY, KIND_CONNECTION, ApiClientError
 from ui_fakes import KBS, FakeClient, ask_result, document, judge_result, strategy, usage_result
 
@@ -21,6 +22,8 @@ APP_PATH = os.path.join(UI_DIR, "app.py")
 DOCUMENTS_PATH = os.path.join(UI_DIR, "views", "documents.py")
 ASK_PATH = os.path.join(UI_DIR, "views", "ask.py")
 OPERATIONS_PATH = os.path.join(UI_DIR, "views", "operations.py")
+LIBRARY_PATH = os.path.join(UI_DIR, "views", "library.py")
+ADMIN = {ui_view.VIEW_KEY: ui_view.ADMIN}
 TIMEOUT_SECONDS = 30
 
 # AppTest runs pages without a browser session; Streamlit warns about that on every run.
@@ -54,10 +57,47 @@ class PageTestCase(unittest.TestCase):
 
 
 class AppEntryTest(PageTestCase):
-    def test_app_runs_the_documents_page_by_default(self):
+    def titles(self, at):
+        return [title.value for title in at.title]
+
+    def test_app_opens_the_customer_library_without_an_api_link(self):
         at = self.run_page(APP_PATH, FakeClient())
-        self.assertIn("Documents", [title.value for title in at.title])
-        self.assertIn("API: ", "\n".join(caption.value for caption in at.sidebar.caption))
+        self.assertEqual(at.session_state[ui_view.VIEW_KEY], ui_view.CUSTOMER)
+        self.assertEqual(at.segmented_control(key=ui_view.VIEW_KEY).value, ui_view.CUSTOMER)
+        self.assertIn("Library", self.titles(at))
+        self.assertNotIn("API", "\n".join(caption.value for caption in at.sidebar.caption))
+        self.assertIn("not security", at.segmented_control(key=ui_view.VIEW_KEY).help)
+
+    def test_customer_view_has_library_and_ask_only(self):
+        at = self.run_page(APP_PATH, FakeClient())
+        at.switch_page("views/ask.py").run()
+        self.assertFalse(at.exception)
+        self.assertIn("Ask", self.titles(at))
+        for admin_page in ("views/documents.py", "views/operations.py"):
+            with self.subTest(page=admin_page), self.assertRaises(ValueError):
+                at.switch_page(admin_page)
+
+    def test_switching_to_admin_opens_ask_and_the_admin_pages(self):
+        client = FakeClient(usage_response=usage_result())
+        at = self.run_page(APP_PATH, client)
+        at.segmented_control(key=ui_view.VIEW_KEY).set_value(ui_view.ADMIN).run()
+        self.assertFalse(at.exception, [getattr(e, "value", e) for e in at.exception])
+        self.assertIn("Ask", self.titles(at))
+        at.switch_page("views/documents.py").run()
+        self.assertIn("Documents", self.titles(at))
+        at.switch_page("views/operations.py").run()
+        self.assertFalse(at.exception, [getattr(e, "value", e) for e in at.exception])
+        self.assertIn("Operations", self.titles(at))
+        self.assertEqual(at.session_state[ui_view.VIEW_KEY], ui_view.ADMIN)  # kept across page switches
+        with self.assertRaises(ValueError):
+            at.switch_page("views/library.py")
+
+    def test_switching_back_to_customer_returns_to_the_library(self):
+        at = self.run_page(APP_PATH, FakeClient(), session_state=ADMIN)
+        self.assertIn("Ask", self.titles(at))
+        at.segmented_control(key=ui_view.VIEW_KEY).set_value(ui_view.CUSTOMER).run()
+        self.assertFalse(at.exception)
+        self.assertIn("Library", self.titles(at))
 
 
 class DocumentsPageTest(PageTestCase):
@@ -259,8 +299,8 @@ class DocumentsPageTest(PageTestCase):
 
 
 class AskPageTest(PageTestCase):
-    def ask(self, client, question="What are the board dimensions of the Pico?"):
-        at = self.run_page(ASK_PATH, client)
+    def ask(self, client, question="What are the board dimensions of the Pico?", view=ui_view.CUSTOMER):
+        at = self.run_page(ASK_PATH, client, session_state={ui_view.VIEW_KEY: view})
         at.text_area[0].input(question)
         at.button[0].click()
         at.run()
@@ -285,7 +325,7 @@ class AskPageTest(PageTestCase):
 
     def test_answer_with_routing_sources_latency_and_usage(self):
         client = FakeClient(ask_response=ask_result())
-        at = self.ask(client)
+        at = self.ask(client, view=ui_view.ADMIN)
         text = all_text(at)
         self.assertIn(("ask", "What are the board dimensions of the Pico?"), client.calls)
         self.assertIn("Routed to Hardware datasheets", text)
@@ -316,7 +356,7 @@ class AskPageTest(PageTestCase):
         return ask_result(sources=sources, rerank=info)
 
     def test_reranked_sources_show_rrf_rank_and_new_position(self):
-        at = self.ask(FakeClient(ask_response=self.reranked_result()))
+        at = self.ask(FakeClient(ask_response=self.reranked_result()), view=ui_view.ADMIN)
         labels = [expander.label for expander in at.expander]
         self.assertEqual(labels, [
             "[2] pico-datasheet.pdf · p. 6–7 · Hardware datasheets · Cited · RRF #1 → #2",
@@ -335,7 +375,7 @@ class AskPageTest(PageTestCase):
         result = ask_result(sources=sources, rerank={"enabled": False, "applied": False, "model": None,
                                                      "candidates": 0, "top_n": 10, "latency_ms": None,
                                                      "error": None})
-        at = self.ask(FakeClient(ask_response=result))
+        at = self.ask(FakeClient(ask_response=result), view=ui_view.ADMIN)
         self.assertEqual(at.expander[0].label,
                          "[2] pico-datasheet.pdf · p. 6–7 · Hardware datasheets · Cited · RRF #2")
         text = all_text(at)
@@ -345,7 +385,7 @@ class AskPageTest(PageTestCase):
     def test_rerank_failure_is_a_warning(self):
         result = self.reranked_result(applied=False, latency_ms=None,
                                       error={"code": "internal_failure", "message": "x", "details": "y"})
-        at = self.ask(FakeClient(ask_response=result))
+        at = self.ask(FakeClient(ask_response=result), view=ui_view.ADMIN)
         self.assertIn("Re-ranking failed, so the sources are in RRF order.", [w.value for w in at.warning])
 
     def test_off_topic_badge(self):
@@ -359,10 +399,14 @@ class AskPageTest(PageTestCase):
 
     def test_fallback_and_no_answer_badges(self):
         result = ask_result(routing_fallback=True, no_answer=True, kb_ids=["it_policies", "hw_datasheets"])
-        text = all_text(self.ask(FakeClient(ask_response=result)))
+        text = all_text(self.ask(FakeClient(ask_response=result), view=ui_view.ADMIN))
         self.assertIn("Routing fell back to all KBs", text)
         self.assertIn("No answer in the knowledge base", text)
         self.assertIn("Routed to IT policies, Hardware datasheets", text)
+        customer = all_text(self.ask(FakeClient(ask_response=result)))
+        self.assertIn("No answer in the knowledge base", customer)
+        self.assertIn("Routed to IT policies, Hardware datasheets", customer)
+        self.assertNotIn("fell back", customer)  # a routing internal: Admin view only
 
     def test_dollar_signs_stay_literal(self):
         result = ask_result(answer="It costs $4 or $5.")
@@ -382,7 +426,7 @@ class AskPageTest(PageTestCase):
         return next(button for button in at.button if button.label == "Judge this answer")
 
     def judge(self, client):
-        at = self.ask(client)
+        at = self.ask(client, view=ui_view.ADMIN)
         self.assertNotIn("evaluate_answer", [call[0] for call in client.calls])
         self.judge_button(at).click()
         at.run()
@@ -421,7 +465,7 @@ class AskPageTest(PageTestCase):
 
     def test_off_topic_answer_has_no_judge_button(self):
         result = ask_result(off_topic=True, no_answer=True, kb_ids=[], sources=[], answer="Not covered.")
-        at = self.ask(FakeClient(ask_response=result), "Who won the 1998 World Cup?")
+        at = self.ask(FakeClient(ask_response=result), "Who won the 1998 World Cup?", view=ui_view.ADMIN)
         self.assertEqual([], [b.label for b in at.button if b.label == "Judge this answer"])
 
     def test_sources_show_ingested_age_stale_flag_and_source_link(self):
@@ -429,7 +473,7 @@ class AskPageTest(PageTestCase):
         sources[0].update(source_url=None, ingested_at="2026-12-01T10:00:00Z", age_days=0, stale=False)
         sources[1].update(source_url="https://datasheets.example/pico datasheet.pdf",
                           ingested_at="2026-05-01T10:00:00Z", age_days=214, stale=True)
-        at = self.ask(FakeClient(ask_response=ask_result(sources=sources)))
+        at = self.ask(FakeClient(ask_response=ask_result(sources=sources)), view=ui_view.ADMIN)
         text = all_text(at)
         self.assertIn("Ingested 214 days ago (stale) · Chunk c2", text)
         self.assertIn("Ingested today · Chunk c1", text)
@@ -442,16 +486,63 @@ class AskPageTest(PageTestCase):
                             answer="The knowledge base doesn't contain this.",
                             route_reason="Every knowledge base is disabled, so nothing was searched.")
         result["usage"] = {"input_tokens": 0, "output_tokens": 0, "calls": []}
-        text = all_text(self.ask(FakeClient(ask_response=result)))
+        text = all_text(self.ask(FakeClient(ask_response=result), view=ui_view.ADMIN))
         self.assertIn("Every knowledge base is disabled", text)
         self.assertNotIn("No answer in the knowledge base", text)
         self.assertIn("Not searched, disabled on the Operations page: IT policies, Hardware datasheets", text)
+        customer = all_text(self.ask(FakeClient(ask_response=result)))
+        self.assertIn("Every knowledge base is disabled", customer)
+        self.assertNotIn("No answer in the knowledge base", customer)
 
     def test_blank_question_warns_without_calling_the_api(self):
         client = FakeClient()
         at = self.ask(client, "   ")
         self.assertIn("Type a question first.", all_text(at))
         self.assertNotIn("ask", [call[0] for call in client.calls])
+
+    def test_customer_sees_the_answer_one_routing_line_and_cited_sources_only(self):
+        client = FakeClient(ask_response=self.reranked_result())
+        at = self.ask(client)
+        routing = [m.value for m in at.markdown if "Routed to" in m.value]
+        self.assertEqual(routing, [":blue-badge[Routed to Hardware datasheets] — Board dimensions are in hardware "
+                                   "datasheets."])
+        text = all_text(at)
+        self.assertIn("The board is 51 × 21 mm [2].", text)
+        self.assertEqual([expander.label for expander in at.expander], ["[2] pico-datasheet.pdf · p. 6–7"])
+        self.assertIn("51 × 21 mm PCB", text)
+        self.assertNotIn("GPIO overview", text)  # the uncited source
+        self.assertNotIn("**Question:**", text)
+        for technical in ("RRF", "Re-rank", "Chunk", "cross-encoder", "Not cited", "Why:"):
+            self.assertNotIn(technical, text)
+        self.assertEqual([], list(at.metric))
+        self.assertEqual([], list(at.dataframe))
+        self.assertEqual([], [b.label for b in at.button if b.label == "Judge this answer"])
+
+    def test_customer_sees_the_cited_source_link_and_table_snippets_as_code(self):
+        sources = ask_result()["sources"]
+        # The API collapses a snippet's whitespace, so the rows of a table chunk arrive on one line.
+        sources[1].update(chunk_type="table", source_url="https://datasheets.example/pico.pdf",
+                          snippet="Table from Process_UserData.pdf, page 1 | Purpose | Approver | | --- | --- | "
+                                  "| Legal | | | Criminal | UTD Attorney | | Cri…")
+        sources[0].update(chunk_type="table", cited=True, snippet="Table from a.pdf | no separator row here |")
+        at = self.ask(FakeClient(ask_response=ask_result(sources=sources)))
+        self.assertEqual([code.value for code in at.code], [
+            "Table from a.pdf | no separator row here |",  # not a table shape: shown as it came
+            "Table from Process_UserData.pdf, page 1\n| Purpose | Approver |\n| --- | --- |\n| Legal |  |\n"
+            "| Criminal | UTD Attorney |\n| Cri…",
+        ])
+        self.assertIn("[Source document](https://datasheets.example/pico.pdf)", all_text(at))
+
+    def test_customer_sees_which_knowledge_bases_were_switched_off(self):
+        result = ask_result(disabled_kb_ids=["it_policies"])
+        text = all_text(self.ask(FakeClient(ask_response=result)))
+        self.assertIn(":orange-badge[Not searched, switched off: IT policies]", text)
+        self.assertNotIn("Operations page", text)
+
+    def test_admin_view_does_not_repeat_the_question_either(self):
+        at = self.ask(FakeClient(ask_response=ask_result()), view=ui_view.ADMIN)
+        self.assertNotIn("**Question:**", all_text(at))
+        self.assertIn("The board is 51 × 21 mm [2].", all_text(at))
 
 
 class OperationsPageTest(PageTestCase):
