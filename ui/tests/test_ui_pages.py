@@ -659,33 +659,46 @@ class OperationsPageTest(PageTestCase):
         self.assertEqual(metrics["Hit@5"], "86%")
         self.assertEqual(metrics["Faithfulness"], "5.00 / 5")
         self.assertEqual(metrics["Context recall"], "0.89")
-        self.assertEqual(metrics["Est. cost per question (eval)"], "$0.001510")
-        self.assertEqual(metrics["Est. cost per /ask (live)"], "$0.001160")
+        self.assertEqual(metrics["Est. cost per question (eval)"], "$0.0015")
+        self.assertEqual(metrics["Est. cost per /ask (live)"], "$0.0012")
+        self.assertEqual(metrics["Est. cost, all time"], "$0.0058")
         text = all_text(at)
-        self.assertIn("Latest eval: RERANK-ON, 2026-12-01 21:50, 15 questions, commit 507ec43, from eval run file "
-                      "eval_20261201_215050.json.", text)
+        self.assertIn("**Quality**", text)
+        self.assertIn("**Cost**", text)
+        line = next(caption for caption in at.caption if caption.value.startswith("Latest eval:"))
+        self.assertEqual(line.value, "Latest eval: RERANK-ON, Dec 1, 21:50, 15 questions.")
+        # Commit and file name stay one hover away.
+        self.assertEqual(line.proto.help, "Commit 507ec43, from eval run file eval_20261201_215050.json.")
         self.assertIn("free tier this project uses is billed $0", text)
 
     def test_usage_totals_per_kb_table_ingestion_and_recent_queries(self):
         at = self.run_page(OPERATIONS_PATH, FakeClient(usage_response=usage_result()))
         metrics = {metric.label: metric.value for metric in at.metric}
         self.assertEqual((metrics["Questions"], metrics["Input tokens"], metrics["Est. cost"]),
-                         ("2", "7,000", "$0.002400"))
+                         ("2", "7,000", "$0.0024"))
         self.assertEqual(metrics["Avg latency"], "2.4 s")
         per_kb = dataframe_rows(at, 0)
         self.assertEqual([row["Knowledge base"] for row in per_kb],
                          ["IT policies", "Hardware datasheets", "None (off-topic or every KB disabled)"])
         self.assertEqual((per_kb[1]["Enabled"], per_kb[1]["Queries"], per_kb[1]["Cost per query"]),
-                         (False, 1, "$0.001200"))
+                         (False, 1, "$0.0012"))
         self.assertEqual([row["Step"] for row in dataframe_rows(at, 1)], ["route", "answer", "judge"])
         ingestion = dataframe_rows(at, 2)
         self.assertEqual((ingestion[0]["Chunks"], ingestion[0]["Model tokens"], ingestion[0]["Est. cost"]),
-                         (120, 0, "$0.000000"))
+                         (120, 0, "$0"))
         recent = dataframe_rows(at, 3)
         self.assertEqual((recent[0]["Question"], recent[0]["Routed to"], recent[0]["Outcome"],
                           recent[0]["Est. cost"]),
-                         ("Flash on the Pico?", "Hardware datasheets", "Answered", "$0.001200"))
+                         ("Flash on the Pico?", "Hardware datasheets", "Answered", "$0.0012"))
+        self.assertEqual(recent[0]["Asked"], ui_format.local_time("2026-12-04T15:59:00Z"))  # local, not UTC
         self.assertIn("counts in both rows", all_text(at))
+        self.assertIn("Today started {0} (local midnight).".format(ui_format.local_time("2026-12-04T06:00:00Z")),
+                      all_text(at))
+        self.assertEqual([expander.label for expander in at.expander],
+                         ["Per knowledge base", "Tokens per LLM step", "Ingestion", "Cost per query",
+                          "Model prices used for the estimates"])
+        self.assertFalse(any(expander.proto.expanded for expander in at.expander))  # tables start collapsed
+        self.assertEqual(dataframe_rows(at, 4)[0]["Input per 1M tokens"], "$0.30")
 
     def test_all_time_period_switches_the_figures(self):
         at = self.run_page(OPERATIONS_PATH, FakeClient(usage_response=usage_result()))

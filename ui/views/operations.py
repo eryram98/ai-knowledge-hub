@@ -1,14 +1,17 @@
-"""Operations page (F12): KB on/off switches, token and cost totals, a per-KB table and the cost of each query.
+"""Operations page (F12, Admin view): KB switches, quality next to cost, usage totals and the tables behind them.
 
 Quality and cost are shown together: the latest eval numbers (from the newest full eval run, or PROGRESS.md) sit
-next to the estimated cost per question, so a cheaper setup can't be judged without its quality, or the other way
+above the estimated cost per question, so a cheaper setup can't be judged without its quality, or the other way
 round. Costs are estimates at the paid-tier prices in config/model_prices.json; the Gemini free tier this project
-uses is billed $0.
+uses is billed $0. Times are shown in the laptop's local time. The detailed tables sit in collapsed sections below.
 """
+
+from datetime import datetime
 
 import streamlit as st
 
 import ui_api_client
+import ui_format
 import ui_messages
 from ui_api_client import ApiClientError
 
@@ -22,12 +25,12 @@ OUTCOME_LABELS = {
     "judged": "Judge only",
 }
 
+format_usd = ui_format.format_usd
 
-def format_usd(value):
-    """'$0.000412' for small amounts, '$1.2345' otherwise, '—' when unknown."""
-    if value is None:
-        return "—"
-    return "${0:.6f}".format(value) if abs(value) < 0.01 else "${0:,.4f}".format(value)
+
+def format_price(value):
+    """A price per 1M tokens: '$0.30'."""
+    return "—" if value is None else "${0:,.2f}".format(value)
 
 
 def format_seconds(milliseconds):
@@ -40,6 +43,17 @@ def format_share(value):
 
 def format_score(value):
     return "—" if value is None else "{0:.2f} / 5".format(value)
+
+
+def readable_run_at(value):
+    """The eval script's local '2026-12-01 21:50' -> 'Dec 1, 21:50'; anything else as is."""
+    for pattern in ("%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S"):
+        try:
+            moment = datetime.strptime(value or "", pattern)
+        except ValueError:
+            continue
+        return "{0} {1}, {2}".format(moment.strftime("%b"), moment.day, moment.strftime("%H:%M"))
+    return value or "date unknown"
 
 
 def toggle_key(kb_id):
@@ -78,15 +92,16 @@ def quality_metrics(latest_eval):
     ]
 
 
-def eval_source_text(latest_eval):
-    """Where the quality numbers come from, in one line."""
-    label = latest_eval.get("label") or "unlabelled run"
+def eval_line(latest_eval):
+    """('Latest eval: FINAL, Dec 1, 22:42, 15 questions.', tooltip with the commit and where the numbers come from)."""
     questions = latest_eval.get("questions")
+    text = "Latest eval: {0}, {1}{2}.".format(
+        latest_eval.get("label") or "unlabelled run", readable_run_at(latest_eval.get("run_at")),
+        ", {0} questions".format(questions) if questions else "")
     where = ("eval run file {0}".format(latest_eval.get("file")) if latest_eval.get("source") == "eval_run"
              else "the newest row of docs/PROGRESS.md")
-    return "Latest eval: {0}, {1}{2}, commit {3}, from {4}.".format(
-        label, latest_eval.get("run_at") or "date unknown",
-        ", {0} questions".format(questions) if questions else "", latest_eval.get("commit") or "unknown", where)
+    details = "Commit {0}, from {1}.".format(latest_eval.get("commit") or "unknown", where)
+    return text, details
 
 
 def per_kb_rows(usage, period):
@@ -124,7 +139,7 @@ def ingestion_rows(usage):
 
 def recent_rows(usage, kb_names):
     return [{
-        "Asked (UTC)": (entry["asked_at"] or "").replace("T", " ").replace("Z", ""),
+        "Asked": ui_format.local_time(entry["asked_at"]),
         "Question": entry["question"],
         "Routed to": ", ".join(kb_names.get(kb_id, kb_id) for kb_id in entry["kb_ids"]) or "—",
         "Outcome": OUTCOME_LABELS.get(entry["outcome"], entry["outcome"]),
@@ -135,9 +150,24 @@ def recent_rows(usage, kb_names):
 
 
 def price_rows(prices):
-    return [{"Model": name, "Input per 1M tokens": format_usd(entry["input_usd_per_million"]),
-             "Output per 1M tokens": format_usd(entry["output_usd_per_million"]), "Note": entry.get("note") or ""}
+    return [{"Model": name, "Input per 1M tokens": format_price(entry["input_usd_per_million"]),
+             "Output per 1M tokens": format_price(entry["output_usd_per_million"]), "Note": entry.get("note") or ""}
             for name, entry in prices["models"].items()]
+
+
+def period_notes(usage, period, figures):
+    notes = []
+    if period == "today":
+        notes.append("Today started {0} (local midnight).".format(ui_format.local_time(usage["today_since"])))
+    if figures["judge_only_calls"]:
+        notes.append("{0} judge call(s) not tied to a question are in the tokens and cost.".format(
+            figures["judge_only_calls"]))
+    if figures["errors"]:
+        notes.append("{0} question(s) ended in an LLM error.".format(figures["errors"]))
+    if figures["unpriced_rows"]:
+        notes.append("{0} row(s) used a model without a price; their cost is left out.".format(
+            figures["unpriced_rows"]))
+    return notes
 
 
 client = ui_api_client.get_client()
@@ -173,21 +203,27 @@ except ApiClientError as exc:
 st.subheader("Quality and cost")
 latest = usage.get("latest_eval")
 all_time = usage["all_time"]
-with st.container(border=True):
-    if latest is None:
-        st.info("No eval numbers yet. Run scripts\\run_eval.py --judge to get quality numbers to read the cost "
-                "against.")
-    else:
-        with st.container(horizontal=True):
-            for label, value in quality_metrics(latest):
-                st.metric(label, value, border=True)
-            st.metric("Est. cost per question (eval)", format_usd(latest.get("estimated_cost_per_question_usd")),
-                      border=True, help="Route, answer and judge calls of the eval run, at the prices below. "
-                                        "Empty for runs made before per-call tokens were recorded.")
-            st.metric("Est. cost per /ask (live)", format_usd(all_time["cost_per_query_usd"]), border=True,
-                      help="All questions in the query log, including judge calls made on them.")
-        st.caption(eval_source_text(latest))
-    st.caption(usage["price_note"])
+if latest is None:
+    st.info("No eval numbers yet. Run scripts\\run_eval.py --judge to get quality numbers to read the cost "
+            "against.")
+else:
+    st.markdown("**Quality**")
+    with st.container(horizontal=True):
+        for label, value in quality_metrics(latest):
+            st.metric(label, value, border=True)
+    text, details = eval_line(latest)
+    st.caption(text, help=details)
+st.markdown("**Cost**")
+with st.container(horizontal=True):
+    if latest is not None:
+        st.metric("Est. cost per question (eval)", format_usd(latest.get("estimated_cost_per_question_usd")),
+                  border=True, help="Route, answer and judge calls of the eval run, at the prices below. "
+                                    "Empty for runs made before per-call tokens were recorded.")
+    st.metric("Est. cost per /ask (live)", format_usd(all_time["cost_per_query_usd"]), border=True,
+              help="All questions in the query log, including judge calls made on them.")
+    st.metric("Est. cost, all time", format_usd(all_time["estimated_cost_usd"]), border=True,
+              help="Every question and judge call in the query log.")
+st.caption(usage["price_note"])
 
 st.subheader("Usage")
 period = st.segmented_control("Period", options=list(PERIODS), format_func=PERIODS.get, default="today",
@@ -200,41 +236,32 @@ with st.container(horizontal=True):
     st.metric("Est. cost", format_usd(figures["estimated_cost_usd"]), border=True)
     st.metric("Cost per question", format_usd(figures["cost_per_query_usd"]), border=True)
     st.metric("Avg latency", format_seconds(figures["average_latency_ms"]), border=True)
-notes = []
-if period == "today":
-    notes.append("Today started {0} UTC (local midnight).".format(usage["today_since"].replace("T", " ")
-                                                                  .replace("Z", "")))
-if figures["judge_only_calls"]:
-    notes.append("{0} judge call(s) not tied to a question are in the tokens and cost.".format(
-        figures["judge_only_calls"]))
-if figures["errors"]:
-    notes.append("{0} question(s) ended in an LLM error.".format(figures["errors"]))
-if figures["unpriced_rows"]:
-    notes.append("{0} row(s) used a model without a price; their cost is left out.".format(figures["unpriced_rows"]))
+notes = period_notes(usage, period, figures)
 if notes:
     st.caption(" ".join(notes))
 
-st.markdown("**Per knowledge base**")
-st.dataframe(per_kb_rows(usage, period), hide_index=True, width="stretch", alt="Usage per knowledge base",
-             column_config={"Enabled": st.column_config.CheckboxColumn("Enabled")})
-st.caption("A question routed to two knowledge bases counts in both rows, so the rows can add up to more than the "
-           "total.")
+st.subheader("Details")
+with st.expander("Per knowledge base"):
+    st.dataframe(per_kb_rows(usage, period), hide_index=True, width="stretch", alt="Usage per knowledge base",
+                 placeholder="—", column_config={"Enabled": st.column_config.CheckboxColumn("Enabled")})
+    st.caption("A question routed to two knowledge bases counts in both rows, so the rows can add up to more than "
+               "the total.")
 
-st.markdown("**Tokens per LLM step**")
-st.dataframe(step_rows(figures), hide_index=True, width="stretch", alt="Tokens per LLM step")
+with st.expander("Tokens per LLM step"):
+    st.dataframe(step_rows(figures), hide_index=True, width="stretch", alt="Tokens per LLM step")
 
-st.markdown("**Ingestion**")
-st.dataframe(ingestion_rows(usage), hide_index=True, width="stretch", alt="Ingestion figures per knowledge base")
-st.caption(usage["ingestion_note"])
+with st.expander("Ingestion"):
+    st.dataframe(ingestion_rows(usage), hide_index=True, width="stretch", alt="Ingestion figures per knowledge base")
+    st.caption(usage["ingestion_note"])
 
-st.subheader("Cost per query")
 recent = recent_rows(usage, kb_names)
-if recent:
-    st.dataframe(recent, hide_index=True, width="stretch", alt="Recent questions with tokens, cost and latency",
-                 column_config={"Question": st.column_config.TextColumn(width="large")})
-    st.caption("The newest {0} entries of the query log.".format(len(recent)))
-else:
-    st.info("No questions asked yet. Ask one on the Ask page.")
+with st.expander("Cost per query"):
+    if recent:
+        st.dataframe(recent, hide_index=True, width="stretch", alt="Recent questions with tokens, cost and latency",
+                     column_config={"Question": st.column_config.TextColumn(width="large")})
+        st.caption("The newest {0} entries of the query log, in local time.".format(len(recent)))
+    else:
+        st.info("No questions asked yet. Ask one on the Ask page.")
 
 with st.expander("Model prices used for the estimates"):
     prices = usage["prices"]
