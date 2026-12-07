@@ -389,18 +389,28 @@ class AskPageTest(PageTestCase):
         self.assertIn("The board is 51 × 21 mm [2].", text)
         self.assertNotIn("Off-topic", text)
         self.assertNotIn("fell back", text)
-        labels = [expander.label for expander in at.expander]
-        self.assertEqual(labels, [
-            "[2] pico-datasheet.pdf · p. 6–7 · Hardware datasheets · Cited",
-            "[1] pico-datasheet.pdf · p. 4 · Hardware datasheets · Not cited",
-        ])
+        # The cited source is shown as in the Customer view; the admin extras sit in one collapsed section.
+        self.assertEqual([expander.label for expander in at.expander],
+                         ["[2] pico-datasheet.pdf · p. 6–7", "Technical details"])
+        self.assertFalse(at.expander[1].proto.expanded)
         self.assertIn("51 × 21 mm PCB", text)
+        self.assertIn("Retrieval: 2 sources shown to the model, 1 cited", text)
+        rows = self.retrieval(at)
+        self.assertEqual([(row["#"], row["Document"], row["Page"], row["KB"], row["Cited"]) for row in rows], [
+            (2, "pico-datasheet.pdf", "p. 6–7", "Hardware datasheets", True),
+            (1, "pico-datasheet.pdf", "p. 4", "Hardware datasheets", False),  # the uncited source too
+        ])
+        self.assertEqual(rows[1]["Snippet"], "GPIO overview")
         metrics = {metric.label: metric.value for metric in at.metric}
         self.assertTrue(metrics["Latency"].endswith(" s"))
         self.assertEqual(metrics["Input tokens"], "3,593")
         self.assertEqual(metrics["LLM calls"], "2")
-        usage_rows = dataframe_rows(at, 0)
+        usage_rows = dataframe_rows(at, 1)
         self.assertEqual([row["Step"] for row in usage_rows], ["route", "answer"])
+
+    def retrieval(self, at):
+        """The Technical details table of every source the model saw."""
+        return dataframe_rows(at, 0)
 
     def reranked_result(self, **rerank):
         info = {"enabled": True, "applied": True, "model": "cross-encoder/ms-marco-MiniLM-L-6-v2",
@@ -413,16 +423,16 @@ class AskPageTest(PageTestCase):
 
     def test_reranked_sources_show_rrf_rank_and_new_position(self):
         at = self.ask(FakeClient(ask_response=self.reranked_result()), view=ui_view.ADMIN)
-        labels = [expander.label for expander in at.expander]
-        self.assertEqual(labels, [
-            "[2] pico-datasheet.pdf · p. 6–7 · Hardware datasheets · Cited · RRF #1 → #2",
-            "[1] pico-datasheet.pdf · p. 4 · Hardware datasheets · Not cited · RRF #13 → #1",
+        rows = self.retrieval(at)
+        self.assertEqual([(row["#"], row["Cited"], row["Rank"], row["Re-rank score"], row["Chunk"]) for row in rows], [
+            (2, True, "RRF #1 → #2", -2.5, "c2"),
+            (1, False, "RRF #13 → #1", 7.314, "c1"),
         ])
-        text = all_text(at)
-        self.assertIn("cross-encoder (cross-encoder/ms-marco-MiniLM-L-6-v2) scored the top 20 RRF results in 412 ms "
-                      "and kept the best 10", text)
-        self.assertIn("Re-rank score 7.31 · Chunk c1", text)
-        self.assertIn("Re-rank score -2.50 · Chunk c2", text)
+        note = next(caption for caption in at.caption if caption.value.startswith("Re-ranked:"))
+        self.assertEqual(note.value, "Re-ranked: the top 20 search results were scored again in 412 ms and the best 10 "
+                                     "kept. \"RRF #a → #b\" shows how each source moved.")
+        self.assertIn("cross-encoder/ms-marco-MiniLM-L-6-v2", note.proto.help)  # the model name, in the tooltip
+        self.assertNotIn("ms-marco", all_text(at))
 
     def test_rerank_off_shows_rrf_ranks_only(self):
         sources = ask_result()["sources"]
@@ -432,11 +442,11 @@ class AskPageTest(PageTestCase):
                                                      "candidates": 0, "top_n": 10, "latency_ms": None,
                                                      "error": None})
         at = self.ask(FakeClient(ask_response=result), view=ui_view.ADMIN)
-        self.assertEqual(at.expander[0].label,
-                         "[2] pico-datasheet.pdf · p. 6–7 · Hardware datasheets · Cited · RRF #2")
-        text = all_text(at)
-        self.assertIn("Re-ranking is off (RERANK_ENABLED=false)", text)
-        self.assertNotIn("Re-rank score", text)
+        rows = self.retrieval(at)
+        self.assertEqual([(row["#"], row["Rank"]) for row in rows], [(2, "RRF #2"), (1, "RRF #1")])
+        self.assertTrue(all(row["Re-rank score"] is None or row["Re-rank score"] != row["Re-rank score"]
+                            for row in rows))  # no score (pandas shows the null as None or NaN)
+        self.assertIn("Re-ranking is off (RERANK_ENABLED=false)", all_text(at))
 
     def test_rerank_failure_is_a_warning(self):
         result = self.reranked_result(applied=False, latency_ms=None,
@@ -495,11 +505,11 @@ class AskPageTest(PageTestCase):
         at = self.judge(client)
         self.assertIn(("evaluate_answer", "What are the board dimensions of the Pico?",
                        "The board is 51 × 21 mm [2].", ["c1", "c2"], 7), client.calls)
-        metrics = {metric.label: metric.value for metric in at.metric}
-        self.assertEqual(metrics["Faithfulness"], "5 / 5")
-        self.assertEqual(metrics["Answer relevancy"], "4 / 5")
+        scores = [m.value for m in at.markdown if "Faithfulness" in m.value]
+        self.assertEqual(scores, [":green-badge[Faithfulness 5/5] :green-badge[Answer relevancy 4/5] "
+                                  ":red-badge[1 unsupported claim]"])
         text = all_text(at)
-        self.assertIn("Every claim is in source [2]", text)
+        self.assertIn("Every claim is in source [2]", text)  # the reason, in the popover
         self.assertIn("- The board weighs 3 g.", text)
         self.assertIn("Judge used 900 input and 60 output tokens in 1 call(s).", text)
         # The answer is still on the page after the rerun the click caused.
@@ -511,7 +521,7 @@ class AskPageTest(PageTestCase):
             judge_error="The judge's reply was not usable after 2 attempts: the reply is not JSON"))
         at = self.judge(client)
         self.assertIn("couldn't be used", "\n".join(w.value for w in at.warning))
-        self.assertNotIn("Faithfulness", [metric.label for metric in at.metric])
+        self.assertNotIn("Faithfulness", all_text(at))
 
     def test_busy_judge_shows_a_try_again_warning(self):
         error = ApiClientError(KIND_BUSY, "busy", code="llm_unavailable", retry_after=30)
@@ -531,8 +541,8 @@ class AskPageTest(PageTestCase):
                           ingested_at="2026-05-01T10:00:00Z", age_days=214, stale=True)
         at = self.ask(FakeClient(ask_response=ask_result(sources=sources)), view=ui_view.ADMIN)
         text = all_text(at)
-        self.assertIn("Ingested 214 days ago (stale) · Chunk c2", text)
-        self.assertIn("Ingested today · Chunk c1", text)
+        self.assertEqual([(row["Chunk"], row["Ingested"]) for row in self.retrieval(at)],
+                         [("c2", "214 days ago (stale)"), ("c1", "Today")])
         self.assertIn("[Source document](https://datasheets.example/pico%20datasheet.pdf)", text)
         self.assertEqual(1, text.count("[Source document]"))  # none for the source without a URL
 
