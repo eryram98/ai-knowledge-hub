@@ -116,7 +116,7 @@ class TestKbEnableDisable(OperationsApiTestCase):
             self.assertEqual([kb["enabled"] for kb in client.get("/kbs").json()["kbs"]], [True, True])
             entry = self.disable(client, "hw_datasheets")
             self.assertEqual((entry["kb_id"], entry["enabled"], entry["name"]),
-                             ("hw_datasheets", False, "hardware datasheets"))
+                             ("hw_datasheets", False, "Hardware datasheets"))
             self.assertIn("counts", entry)
             self.assertEqual([kb["enabled"] for kb in client.get("/kbs").json()["kbs"]], [True, False])
             enabled = client.patch("/kbs/HW_Datasheets", json={"enabled": True})
