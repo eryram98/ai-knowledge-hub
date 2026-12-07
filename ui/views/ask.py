@@ -154,7 +154,8 @@ def table_snippet(snippet):
 def show_snippet(source):
     """A table chunk is Markdown table text: one row per line in monospace keeps its columns readable."""
     if source.get("chunk_type") == "table":
-        st.code(table_snippet(source["snippet"]), language="markdown", wrap_lines=True)
+        # Plain text: Markdown highlighting paints the header row red, which reads like an error.
+        st.code(table_snippet(source["snippet"]), language=None, wrap_lines=True)
     else:
         st.markdown(escape_markdown(source["snippet"]))
 
