@@ -59,7 +59,7 @@ security: there's no login yet; real per-user access is future work."
 - Ask page: click the first "Try one" example, **Pico W chip + hotel Wi-Fi rule** (**For a customer demo, which
   wireless chip does the Pico W use, and must confidential data be encrypted when sent over a hotel wireless
   network?**), then **Ask**. The spinner shows the seconds.
-- Expected (3 of 3 runs on 2026-12-01, about 3.3 s each): one line, **Routed to IT policies, hardware
+- Expected (3 of 3 runs on 2026-12-01, about 3.3 s each): one line, **Routed to IT policies, Hardware
   datasheets** — "Requires the wireless chip specification from the hardware datasheet and data encryption rules
   from IT policies." Answer: "The Pico W uses an Infineon CYW43439 wireless chip [2][3]. Yes, confidential data
   must be encrypted during transmission over unsecured networks such as a hotel wireless network [1]."
@@ -121,7 +121,7 @@ security: there's no login yet; real per-user access is future work."
 
 #### 7. Documents: strategy recommendation and an upload (1.5 min)
 
-- Documents page, KB `hardware datasheets`. The documents table: status, **Last updated** ("N days ago") and the
+- Documents page, KB `Hardware datasheets`. The documents table: status, **Last updated** ("N days ago") and the
   **Open** source link for `pico-datasheet.pdf`.
 - **Chunking strategy**: the **Pico W row** has the orange **Differs** chip: applied `Table-aware`, recommended
   `Baseline (fixed-size)`, reason "Only 2 small tables (1% of the text) in running prose; fixed-size chunks are
@@ -147,8 +147,8 @@ security: there's no login yet; real per-user access is future work."
   counts in both), tokens per step (route, answer, judge; output is a thin cap because answers are short), and
   the latency of the recent questions. The tables behind them are under **Details** (Ingestion shows 0 model
   tokens).
-- Switch **IT policies** off. Then **View as** → **Customer**: the Library now shows only hardware datasheets.
-  On Ask, click the step 2 example again and **Ask**. Expected: routed to **hardware datasheets** only, with an
+- Switch **IT policies** off. Then **View as** → **Customer**: the Library now shows only Hardware datasheets.
+  On Ask, click the step 2 example again and **Ask**. Expected: routed to **Hardware datasheets** only, with an
   orange **Not searched, switched off: IT policies** badge. The answer names the CYW43439 and adds "The provided
   sources do not contain information regarding whether confidential data must be encrypted when sent over a hotel
   wireless network." (1 run, 2026-12-01, 3.5 s.)
