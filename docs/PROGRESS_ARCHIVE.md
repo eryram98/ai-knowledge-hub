@@ -10,6 +10,27 @@ entries go at the top of the "Session log (archived)" section below this line.
 
 New entries go here, newest first. The snapshot below keeps its own older session log.
 
+### 2026-12-08 (later): answer back to body text, KB list for off-topic and no-answer (`ethan/answer-emphasis`)
+
+- Ethan's browser check: the per-line `####` headings made longer answers (the off-topic reply especially) one big
+  bold block. The answer is now plain body Markdown in the labelled box. An off-topic or no-answer reply shows one
+  plain line, then "You can ask about:" with a bullet per enabled KB (`**name**: description` from `/kbs`); the
+  raw reply if `/kbs` failed or every KB is off. Badges render correctly in the routing caption (Ethan checked).
+- Tests: the heading test replaced by a body-Markdown test; new off-topic, no-answer (enabled KBs only) and
+  fallback tests. UI 101 OK, Ruff clean.
+
+### 2026-12-08: Ask page answer emphasis (branch `ethan/answer-emphasis`, from `main` `17e6a18`)
+
+- Ethan's request on demo day: the answer is the main element, routing is secondary. Both views now show the
+  bordered answer container first (small bold "Answer" caption, every answer line as a `####` heading, list items
+  kept as list items, citation markers and `$` escaping unchanged), then the routing line as an `st.caption`
+  ("Routed to X · reason", badges kept), then Sources; Technical details and the Judge unchanged. No custom CSS.
+- An answer with a table (`|`) or code fence stays at body size, so it isn't broken. The separator changed from
+  " — " to " · ", following Ethan's example.
+- Tests: the customer routing assertion moved from markdown to caption, with the new separator; a new page-order
+  check (Answer label, answer, routing line); new `test_every_answer_line_is_larger_and_lists_and_tables_survive`.
+  Checks: UI 98 OK, backend 533 OK (6 skipped), scripts 60 OK, Ruff clean.
+
 ### 2026-12-06: Customer and Admin views (branch `ethan/customer-admin-views`, from `main` `6e69776`)
 
 Ethan's audit list, one commit per step: 1 "View as" switch + `st.navigation` sections + customer Ask (`5701d5a`);
@@ -871,10 +892,14 @@ Moved 2026-12-01, unchanged. Each is also recorded in `docs/SPEC.md` section 2 (
 
 ## AI-written code (rows before 2026-10-26)
 
-Moved from PROGRESS.md's "AI-written code" list on 2026-12-01, unchanged; the 2026-10-26 and 2026-10-27 rows followed on 2026-12-06.
+Moved from PROGRESS.md's "AI-written code" list on 2026-12-01, unchanged; the 2026-10-26 and 2026-10-27 rows followed on 2026-12-06. The 2026-12-01 Phase 0, F11, F8/F9 and F7 rows followed on 2026-12-08.
 
 | Date | Files | Tool | Reviewed by | Notes |
 |---|---|---|---|---|
+| 2026-12-01 | `retrieval/retrieval_reranker.py` (new); `RERANK_*` in `retrieval_config.py`; re-ranking in `/ask` and `/search` (`api_app.py`); `rrf_rank`/`rerank_score` in `agent_answer.sources_for`; Ask-page rank labels and note; `ApiClient.search`; `run_eval.py` (re-rank fields, `warm_up`); `retrieval_fakes.py`, `test_api_rerank.py`, `test_retrieval_reranker.py`, `test_retrieval_reranker_model.py` + test additions; `.env.example`; TABLE_CHALLENGE "Re-ranking (F7)" | Claude Code | Ethan (to review) | F7 |
+| 2026-12-01 | `ingestion_table_extraction.py`, `ingestion_structure_analysis.py`, `ingestion_strategy.py` (new); `TableSafeChunker` and `table_caption` in `ingestion_chunking.py`; `ingestion_pipeline.py` (strategy, analyzer); artifact repository (3 columns, `chunk_type`, `get_document_strategies`, `list_kb_chunks(None)`); `chunking_strategy` in Erynn's `ingestion_config_manager.py`; `chunk_type` in `indexing_vector_index.py`, `retrieval_retriever.py` (`ALL_CHUNKERS` default), `agent_answer.sources_for`; `/search` chunker and `_with_strategies` in `api_app.py`; Documents-page strategy table; `seed_corpus.py --strategy`, `run_eval.py` (`--tag/--repeat/--ids/--pause`, pass rates), `index_stats.py`; `pdf_fixtures.build_layout_pdf`; 3 new test files + test additions; `.env.example`; `docs/TABLE_CHALLENGE.md` | Claude Code | Ethan (to review), Erynn (her config) | F8, F9 |
+| 2026-12-01 | `backend/app/evaluation/evaluation_judge.py`; `POST /evaluate/answer` in `api_app.py`; `judge_thinking` in `agent_config.py`, `.env.example`; `ApiClient.evaluate_answer`, the Judge section on the Ask page; `scripts/run_eval.py` (`--judge`, `--label`, context recall, per-tag summary, new table columns); `test_evaluation_judge.py`, `test_api_evaluate.py`, config, UI and eval test additions | Claude Code | Ethan (to review; approve the judge prompt) | F11 |
+| 2026-12-01 | `data/eval/eval_set.jsonl` (q09-q15, `tags`, `certified`); `test_eval_set_file_is_valid` in `scripts/tests/test_run_eval.py`; MANIFEST URL check; SPEC re-plan; AGENTS.md coach-mode paragraph (ended); this file | Claude Code | Ethan; PMs or sponsor (questions) | Phase 0 |
 | 2026-10-27 | `DELETE /kbs/{kb_id}/documents/{document_id}` and cleanup in `api_app.py`; `delete_document` in the status repository (Erynn's); `document_busy` in the error model and `api_errors.py`; `ApiClient.delete_document`, `document_busy` text and the Delete section on Documents; `test_api_delete_document.py` and UI test additions | Claude Code | Ethan (to review), Erynn (her repository and error model) | Delete document |
 | 2026-10-26 | `scripts/start_demo.ps1`, `scripts/stop_demo.ps1`, `start_demo.bat`, `stop_demo.bat`; DEMO_SCRIPT "Quick start"; `logs/` in `.gitignore` | Claude Code | Ethan (to review) | Demo launcher |
 | 2026-10-22 | `scripts/` (`demo_common`, `seed_corpus`, `run_eval`, 2 test files); `data/eval/eval_set.jsonl`; `docs/DEMO_SCRIPT.md`; `ApiClient.document_statuses` and its test; `ruff.toml`, `.gitignore`, AGENTS.md and SPEC.md check lines | Claude Code | Ethan (to review) | F6 |
