@@ -512,14 +512,41 @@ class AskPageTest(PageTestCase):
         result = ask_result(answer="It costs $4 or $5.")
         self.assertIn("It costs \\$4 or \\$5.", all_text(self.ask(FakeClient(ask_response=result))))
 
-    def test_every_answer_line_is_larger_and_lists_and_tables_survive(self):
+    def test_answer_is_body_markdown_as_the_model_wrote_it(self):
         answer = "Two rules apply [1]:\n\n- Encrypt it [2].\n2. Report it [3].\n\nThat's all."
         at = self.ask(FakeClient(ask_response=ask_result(answer=answer)))
-        self.assertIn("#### Two rules apply [1]:\n\n- #### Encrypt it [2].\n2. #### Report it [3].\n\n#### That's all.",
+        self.assertIn(answer, [m.value for m in at.markdown])
+        self.assertFalse([m.value for m in at.markdown if "#" in m.value])  # no headings
+
+    KB_BULLETS = ("You can ask about:\n\n- **IT policies**: University IT policies and procedures.\n"
+                  "- **Hardware datasheets**: Public hardware datasheets.")
+
+    def test_off_topic_reply_lists_the_enabled_kbs_instead_of_the_raw_string(self):
+        result = ask_result(off_topic=True, no_answer=True, kb_ids=[], sources=[], answer="I can answer about ...")
+        at = self.ask(FakeClient(ask_response=result), "What is a good recipe for banana bread?")
+        self.assertIn("That question is outside what the knowledge bases cover.\n\n" + self.KB_BULLETS,
                       [m.value for m in at.markdown])
-        table = "| Pin | Use |\n| --- | --- |\n| 1 | GND [4] |"
-        at = self.ask(FakeClient(ask_response=ask_result(answer=table)))
-        self.assertIn(table, [m.value for m in at.markdown])  # body size rather than a broken table
+        self.assertNotIn("I can answer about", all_text(at))
+        self.assertIn(":orange-badge[Off-topic]", all_text(at))  # the badge stays, in the routing caption
+
+    def test_no_answer_reply_lists_the_enabled_kbs_only(self):
+        kbs = [dict(kb) for kb in FakeClient().kbs]
+        kbs[1]["enabled"] = False
+        result = ask_result(no_answer=True, sources=[], answer="The knowledge base doesn't contain this.")
+        at = self.ask(FakeClient(kbs=kbs, ask_response=result))
+        self.assertIn("The knowledge bases don't contain this.\n\nYou can ask about:\n\n"
+                      "- **IT policies**: University IT policies and procedures.", [m.value for m in at.markdown])
+        self.assertNotIn("Public hardware datasheets.", all_text(at))  # the switched-off KB isn't offered
+
+    def test_off_topic_reply_falls_back_to_the_raw_string_without_the_kb_list(self):
+        result = ask_result(off_topic=True, no_answer=True, kb_ids=[], sources=[], answer="I can answer about ...")
+        error = ApiClientError(KIND_CONNECTION, "Can't reach the API at http://127.0.0.1:8000.")
+        at = self.ask(FakeClient(ask_response=result, errors={"list_kbs": error}))
+        self.assertIn("I can answer about ...", [m.value for m in at.markdown])
+        self.assertNotIn("You can ask about:", all_text(at))
+        kbs = [dict(kb, enabled=False) for kb in FakeClient().kbs]  # every KB switched off: nothing to offer
+        at = self.ask(FakeClient(kbs=kbs, ask_response=result))
+        self.assertIn("I can answer about ...", [m.value for m in at.markdown])
 
     def test_busy_llm_shows_a_try_again_warning(self):
         error = ApiClientError(KIND_BUSY, "busy", code="llm_unavailable", retry_after=30)
@@ -616,10 +643,10 @@ class AskPageTest(PageTestCase):
         self.assertEqual(routing, [":blue-badge[Routed to Hardware datasheets] · Board dimensions are in hardware "
                                    "datasheets."])
         self.assertEqual([], [m.value for m in at.markdown if "Routed to" in m.value])  # a caption, not body text
-        # The labelled answer comes first, one step larger than body text; the routing line sits under it.
+        # The labelled answer comes first, as plain body Markdown; the routing line sits under it.
         order = [value for value in in_page_order(at.main)
-                 if value in ("**Answer**", "#### The board is 51 × 21 mm [2].") or "Routed to" in value]
-        self.assertEqual(order, ["**Answer**", "#### The board is 51 × 21 mm [2].", routing[0]])
+                 if value in ("**Answer**", "The board is 51 × 21 mm [2].") or "Routed to" in value]
+        self.assertEqual(order, ["**Answer**", "The board is 51 × 21 mm [2].", routing[0]])
         text = all_text(at)
         self.assertIn("The board is 51 × 21 mm [2].", text)
         self.assertEqual([expander.label for expander in at.expander], ["[2] pico-datasheet.pdf · p. 6–7"])

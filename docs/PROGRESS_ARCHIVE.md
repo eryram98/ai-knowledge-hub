@@ -10,6 +10,15 @@ entries go at the top of the "Session log (archived)" section below this line.
 
 New entries go here, newest first. The snapshot below keeps its own older session log.
 
+### 2026-12-08 (later): answer back to body text, KB list for off-topic and no-answer (`ethan/answer-emphasis`)
+
+- Ethan's browser check: the per-line `####` headings made longer answers (the off-topic reply especially) one big
+  bold block. The answer is now plain body Markdown in the labelled box. An off-topic or no-answer reply shows one
+  plain line, then "You can ask about:" with a bullet per enabled KB (`**name**: description` from `/kbs`); the
+  raw reply if `/kbs` failed or every KB is off. Badges render correctly in the routing caption (Ethan checked).
+- Tests: the heading test replaced by a body-Markdown test; new off-topic, no-answer (enabled KBs only) and
+  fallback tests. UI 101 OK, Ruff clean.
+
 ### 2026-12-08: Ask page answer emphasis (branch `ethan/answer-emphasis`, from `main` `17e6a18`)
 
 - Ethan's request on demo day: the answer is the main element, routing is secondary. Both views now show the

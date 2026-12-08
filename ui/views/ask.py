@@ -1,8 +1,9 @@
 """Ask page, in both views: a question goes to POST /ask.
 
-Customer view: the answer as the main element (labelled, one step larger than body text), under it one routing line
-as a caption ("Routed to ... · why") with a badge for any switched-off knowledge base, then the cited sources with
-document, page and link (table chunks in monospace).
+Customer view: the answer as the main element (first, in a labelled box; an off-topic or no-answer reply becomes one
+plain line and the enabled knowledge bases to ask about), under it one routing line as a caption ("Routed to ... ·
+why") with a badge for any switched-off knowledge base, then the cited sources with document, page and link (table
+chunks in monospace).
 
 Admin view: the same, plus a collapsed "Technical details" section: latency and tokens, the Judge, every source the
 model saw (cited or not) with its RRF rank and re-ranked position (F7, for example "RRF #13 → #1"), re-rank score,
@@ -13,7 +14,6 @@ Faithfulness and Answer relevancy scores as badges, with its reason one click aw
 so the judge's tokens and cost land on the same query log row (F12).
 """
 
-import re
 import time
 
 import streamlit as st
@@ -47,26 +47,23 @@ def escape_markdown(text):
     return (text or "").replace("$", "\\$")
 
 
-LIST_ITEM = re.compile(r"^(\s*(?:[-*+]|\d+[.)])\s+)(.*)$")
+OFF_TOPIC_LINE = "That question is outside what the knowledge bases cover."
+NO_ANSWER_LINE = "The knowledge bases don't contain this."
 
 
-def emphasize_answer(text):
-    """The answer one step larger than body text: every line a level-4 heading, list items kept as list items.
+def answer_body(result, kbs):
+    """The answer as Markdown. An off-topic or no-answer reply becomes one plain line and a bullet per enabled KB.
 
-    A heading covers one line only, so each line gets its own. An answer with a table or a code block is left at body
-    size rather than broken.
+    Without the KB list (the API call failed) or with every KB switched off, the reply is shown as the API sent it.
     """
-    if "```" in text or "|" in text:
-        return text
-    lines = []
-    for line in text.split("\n"):
-        item = LIST_ITEM.match(line)
-        if item:
-            line = item.group(1) + ("#### " + item.group(2) if item.group(2).strip() else item.group(2))
-        elif line.strip() and not line.lstrip().startswith(("#", ">")):
-            line = "#### " + line.strip()
-        lines.append(line)
-    return "\n".join(lines)
+    enabled = [kb for kb in kbs if kb.get("enabled", True)]
+    if not (result["off_topic"] or result["no_answer"]) or not enabled:
+        return escape_markdown(result["answer"])
+    bullets = ["- **{0}**: {1}".format(escape_markdown(kb.get("name") or kb["kb_id"]),
+                                       escape_markdown(kb.get("description") or ""))
+               for kb in enabled]
+    return "\n".join([OFF_TOPIC_LINE if result["off_topic"] else NO_ANSWER_LINE, "", "You can ask about:", ""]
+                     + bullets)
 
 
 def page_label(page_start, page_end):
@@ -184,11 +181,11 @@ def show_snippet(source):
         st.markdown(escape_markdown(source["snippet"]))
 
 
-def show_answer(result, kb_names, admin):
+def show_answer(result, kbs, kb_names, admin):
     """What both views show: the answer first, the routing line under it as a caption, then the cited sources."""
     with st.container(border=True):
         st.caption("**Answer**")
-        st.markdown(emphasize_answer(escape_markdown(result["answer"])), anchors=False)
+        st.markdown(answer_body(result, kbs), anchors=False)
     st.caption(routing_line(result, kb_names, admin))
     cited = [source for source in ordered_sources(result["sources"]) if source["cited"]]
     if cited:
@@ -363,6 +360,6 @@ elif "error" in outcome:
     level, text = outcome["error"]
     (st.warning if level == ui_messages.LEVEL_WARNING else st.error)(text)
 else:
-    show_answer(outcome["result"], kb_names, admin)
+    show_answer(outcome["result"], kbs, kb_names, admin)
     if admin:
         show_technical_details(outcome, kb_names, client)
