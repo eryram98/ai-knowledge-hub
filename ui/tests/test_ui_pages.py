@@ -42,6 +42,18 @@ def all_text(at):
     return "\n".join(parts)
 
 
+def in_page_order(node):
+    """The value of every element under node, top to bottom as the page shows them."""
+    children = getattr(node, "children", None)
+    if not children:
+        value = getattr(node, "value", None)
+        return [str(value)] if value is not None else []
+    values = []
+    for key in sorted(children):
+        values.extend(in_page_order(children[key]))
+    return values
+
+
 def dataframe_rows(at, index):
     return at.dataframe[index].value.to_dict("records")
 
@@ -500,6 +512,15 @@ class AskPageTest(PageTestCase):
         result = ask_result(answer="It costs $4 or $5.")
         self.assertIn("It costs \\$4 or \\$5.", all_text(self.ask(FakeClient(ask_response=result))))
 
+    def test_every_answer_line_is_larger_and_lists_and_tables_survive(self):
+        answer = "Two rules apply [1]:\n\n- Encrypt it [2].\n2. Report it [3].\n\nThat's all."
+        at = self.ask(FakeClient(ask_response=ask_result(answer=answer)))
+        self.assertIn("#### Two rules apply [1]:\n\n- #### Encrypt it [2].\n2. #### Report it [3].\n\n#### That's all.",
+                      [m.value for m in at.markdown])
+        table = "| Pin | Use |\n| --- | --- |\n| 1 | GND [4] |"
+        at = self.ask(FakeClient(ask_response=ask_result(answer=table)))
+        self.assertIn(table, [m.value for m in at.markdown])  # body size rather than a broken table
+
     def test_busy_llm_shows_a_try_again_warning(self):
         error = ApiClientError(KIND_BUSY, "busy", code="llm_unavailable", retry_after=30)
         at = self.ask(FakeClient(errors={"ask": error}))
@@ -591,9 +612,14 @@ class AskPageTest(PageTestCase):
     def test_customer_sees_the_answer_one_routing_line_and_cited_sources_only(self):
         client = FakeClient(ask_response=self.reranked_result())
         at = self.ask(client)
-        routing = [m.value for m in at.markdown if "Routed to" in m.value]
-        self.assertEqual(routing, [":blue-badge[Routed to Hardware datasheets] — Board dimensions are in hardware "
+        routing = [c.value for c in at.caption if "Routed to" in c.value]
+        self.assertEqual(routing, [":blue-badge[Routed to Hardware datasheets] · Board dimensions are in hardware "
                                    "datasheets."])
+        self.assertEqual([], [m.value for m in at.markdown if "Routed to" in m.value])  # a caption, not body text
+        # The labelled answer comes first, one step larger than body text; the routing line sits under it.
+        order = [value for value in in_page_order(at.main)
+                 if value in ("**Answer**", "#### The board is 51 × 21 mm [2].") or "Routed to" in value]
+        self.assertEqual(order, ["**Answer**", "#### The board is 51 × 21 mm [2].", routing[0]])
         text = all_text(at)
         self.assertIn("The board is 51 × 21 mm [2].", text)
         self.assertEqual([expander.label for expander in at.expander], ["[2] pico-datasheet.pdf · p. 6–7"])

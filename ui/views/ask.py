@@ -1,7 +1,8 @@
 """Ask page, in both views: a question goes to POST /ask.
 
-Customer view: the answer as the main element, one routing line ("Routed to ... — why") with a badge for any
-switched-off knowledge base, and the cited sources with document, page and link (table chunks in monospace).
+Customer view: the answer as the main element (labelled, one step larger than body text), under it one routing line
+as a caption ("Routed to ... · why") with a badge for any switched-off knowledge base, then the cited sources with
+document, page and link (table chunks in monospace).
 
 Admin view: the same, plus a collapsed "Technical details" section: latency and tokens, the Judge, every source the
 model saw (cited or not) with its RRF rank and re-ranked position (F7, for example "RRF #13 → #1"), re-rank score,
@@ -12,6 +13,7 @@ Faithfulness and Answer relevancy scores as badges, with its reason one click aw
 so the judge's tokens and cost land on the same query log row (F12).
 """
 
+import re
 import time
 
 import streamlit as st
@@ -43,6 +45,28 @@ EXAMPLE_QUESTIONS = {
 def escape_markdown(text):
     """Keep '$' literal: st.markdown would render text between two of them as LaTeX."""
     return (text or "").replace("$", "\\$")
+
+
+LIST_ITEM = re.compile(r"^(\s*(?:[-*+]|\d+[.)])\s+)(.*)$")
+
+
+def emphasize_answer(text):
+    """The answer one step larger than body text: every line a level-4 heading, list items kept as list items.
+
+    A heading covers one line only, so each line gets its own. An answer with a table or a code block is left at body
+    size rather than broken.
+    """
+    if "```" in text or "|" in text:
+        return text
+    lines = []
+    for line in text.split("\n"):
+        item = LIST_ITEM.match(line)
+        if item:
+            line = item.group(1) + ("#### " + item.group(2) if item.group(2).strip() else item.group(2))
+        elif line.strip() and not line.lstrip().startswith(("#", ">")):
+            line = "#### " + line.strip()
+        lines.append(line)
+    return "\n".join(lines)
 
 
 def page_label(page_start, page_end):
@@ -120,7 +144,7 @@ def routing_line(result, kb_names, admin=False):
     if disabled and not result.get("all_kbs_disabled"):
         parts.append(":orange-badge[Not searched, switched off: {0}]".format(kb_list(disabled, kb_names)))
     reason = escape_markdown(result["route_reason"])
-    return " ".join(parts) + (" — " + reason if reason else "")
+    return " ".join(parts) + (" · " + reason if reason else "")
 
 
 def cited_title(source):
@@ -161,10 +185,11 @@ def show_snippet(source):
 
 
 def show_answer(result, kb_names, admin):
-    """What both views show: the routing line, the answer, and only the sources the answer cites."""
-    st.markdown(routing_line(result, kb_names, admin))
+    """What both views show: the answer first, the routing line under it as a caption, then the cited sources."""
     with st.container(border=True):
-        st.markdown(escape_markdown(result["answer"]))
+        st.caption("**Answer**")
+        st.markdown(emphasize_answer(escape_markdown(result["answer"])), anchors=False)
+    st.caption(routing_line(result, kb_names, admin))
     cited = [source for source in ordered_sources(result["sources"]) if source["cited"]]
     if cited:
         st.subheader("Sources")

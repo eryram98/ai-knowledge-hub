@@ -10,6 +10,18 @@ entries go at the top of the "Session log (archived)" section below this line.
 
 New entries go here, newest first. The snapshot below keeps its own older session log.
 
+### 2026-12-08: Ask page answer emphasis (branch `ethan/answer-emphasis`, from `main` `17e6a18`)
+
+- Ethan's request on demo day: the answer is the main element, routing is secondary. Both views now show the
+  bordered answer container first (small bold "Answer" caption, every answer line as a `####` heading, list items
+  kept as list items, citation markers and `$` escaping unchanged), then the routing line as an `st.caption`
+  ("Routed to X · reason", badges kept), then Sources; Technical details and the Judge unchanged. No custom CSS.
+- An answer with a table (`|`) or code fence stays at body size, so it isn't broken. The separator changed from
+  " — " to " · ", following Ethan's example.
+- Tests: the customer routing assertion moved from markdown to caption, with the new separator; a new page-order
+  check (Answer label, answer, routing line); new `test_every_answer_line_is_larger_and_lists_and_tables_survive`.
+  Checks: UI 98 OK, backend 533 OK (6 skipped), scripts 60 OK, Ruff clean.
+
 ### 2026-12-06: Customer and Admin views (branch `ethan/customer-admin-views`, from `main` `6e69776`)
 
 Ethan's audit list, one commit per step: 1 "View as" switch + `st.navigation` sections + customer Ask (`5701d5a`);
